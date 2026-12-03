@@ -77,6 +77,13 @@ export function createApp(opts: {
     }
   }
 
+  /** Schließt Alarm-Meldungen und schickt die Änderung live an verbundene Geräte (ohne Push). */
+  function closeAlerts(alertIds: number[]) {
+    for (const message of store.closeAlertMessages(alertIds)) {
+      dispatchMessage({ message, created: false, updated: true, shouldPush: false });
+    }
+  }
+
   // ───────────── Verwaltung (/v1/admin/*) ─────────────
 
   app.get('/v1/admin', (_req, res) => res.json(store.state()));
@@ -172,11 +179,13 @@ export function createApp(opts: {
 
   app.get('/mobile/v1/bootstrap', async (_req, res) => {
     const device = res.locals.device as DeviceRecord;
-    const [instances, alerts] = await Promise.all([
+    const [instances, alertsOrNull] = await Promise.all([
       core.instances().catch(() => []),
-      core.openAlerts().catch(() => []),
+      core.openAlerts().catch(() => null),
     ]);
-    res.json(store.bootstrap(device, instances, alerts, opts.version));
+    // Nur bei erfolgreicher Abfrage abgleichen: sonst würden bei einem Core-Ausfall alle Alarme geschlossen.
+    if (alertsOrNull) closeAlerts(store.staleOpenAlertIds(alertsOrNull.map((a) => a.id)));
+    res.json(store.bootstrap(device, instances, alertsOrNull ?? [], opts.version));
   });
 
   app.get('/mobile/v1/messages', (req, res) => {
@@ -320,11 +329,14 @@ export function createApp(opts: {
     if (!Number.isSafeInteger(alertId) || alertId <= 0) throw new HttpError(400, 'errors.http.invalidId');
     const open = await core.openAlerts();
     const target = open.find((a) => a.id === alertId);
-    if (!target) throw new HttpError(404, 'errors.notify.alertNotFound');
-    if (device.instances !== null && !device.instances.includes(target.instanceId)) {
+    // Ist der Alarm im Core schon zu (z. B. im Web ignoriert), hängt die Meldung sonst ewig in der App.
+    const instanceId = target?.instanceId ?? store.alertInstanceId(alertId);
+    if (instanceId === null) throw new HttpError(404, 'errors.notify.alertNotFound');
+    if (device.instances !== null && !device.instances.includes(instanceId)) {
       throw new HttpError(403, 'errors.notify.instanceForbidden');
     }
-    await core.dismissAlert(alertId);
+    if (target) await core.dismissAlert(alertId);
+    closeAlerts([alertId]);
     res.json({ ok: true });
   });
 

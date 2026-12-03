@@ -20,6 +20,8 @@ import { diagnoseWorkflowFailure } from './diagnose.ts';
 import { canonicalRollbackPayload, encryptForDevice, verifyDeviceSignature } from '../shared/mobile-crypto.ts';
 import { cleanInstanceUrl } from '../shared/notify.ts';
 import { HttpError, requestT } from '../shared/i18n/server.ts';
+import { annotate, changelog, changelogQueryFrom, listCustomers } from './changelog.ts';
+import { agentSource } from '../shared/changelog.ts';
 import { packError, renderError } from '../shared/i18n/index.ts';
 
 export const HEALTH_PORT = Number(process.env.HEALTH_PORT ?? 4100);
@@ -50,7 +52,15 @@ const MCP_PATHS = [
   /^\/workflows\/\d+\/timeline$/,
   /^\/activity$/,
   /^\/health\/.+$/,
+  /^\/customers$/,
+  /^\/changelog$/,
 ];
+/**
+ * Der einzige schreibende Pfad des MCP-Dienstes: das Warum an eine Version schreiben. Der Dienst ruft ihn
+ * nur für Tokens mit der Berechtigung „Änderungsnotizen“ auf und gibt deren Instanz-Beschränkung mit.
+ * Der Core lädt dabei den einen Workflow frisch aus n8n; Snapshot und API-Key verlassen den Core nicht.
+ */
+const MCP_WRITE_PATHS = [/^\/versions\/annotate$/];
 
 /** Was der Notify-Dienst aufrufen darf: Metadaten, offene Alerts, E2E-Diagnose und kryptografisch signiertes Rollback. */
 const NOTIFY_READ_PATHS = [
@@ -70,7 +80,10 @@ function requireToken(req: Request, res: Response, next: NextFunction) {
   const given = req.headers['x-internal-token'];
   if (typeof given === 'string' && safeEqual(given, TOKEN)) return next();
   if (typeof given === 'string' && safeEqual(given, MCP_TOKEN)) {
-    if (req.method === 'GET' && MCP_PATHS.some((re) => re.test(req.path))) {
+    if (
+      (req.method === 'GET' && MCP_PATHS.some((re) => re.test(req.path))) ||
+      (req.method === 'POST' && MCP_WRITE_PATHS.some((re) => re.test(req.path)))
+    ) {
       res.locals.mcp = true;
       return next();
     }
@@ -393,6 +406,42 @@ internalRouter.post('/actions/rollback', async (req, res) => {
   } catch (e) {
     res.status(502).json({ error: renderError(e, requestT(req)) });
   }
+});
+
+// ───────────── Kunden, Changelog, Warum (MCP-Dienst: nur für Tokens mit „Änderungsnotizen“) ─────────────
+
+/** Instanz-Beschränkung, die der MCP-Dienst für das Token mitschickt: „1,2“ oder leer = alle. */
+function allowedFrom(v: unknown): number[] | null {
+  if (v === undefined || v === null || v === '') return null;
+  const list = Array.isArray(v) ? v : String(v).split(',');
+  return list.map((x) => id(x));
+}
+
+internalRouter.get('/customers', (_req, res) => {
+  res.json(listCustomers());
+});
+
+internalRouter.get('/changelog', (req, res) => {
+  const q = changelogQueryFrom(req.query as Record<string, unknown>);
+  q.allowedInstances = allowedFrom(req.query.instances);
+  res.json(changelog(q));
+});
+
+internalRouter.post('/versions/annotate', async (req, res) => {
+  const b = req.body ?? {};
+  const source = String(b.source ?? '');
+  // Über diesen Weg schreiben nur Agents; „manuell“ bleibt der Oberfläche vorbehalten
+  if (!/^agent:\S/.test(source)) throw new HttpError(400, 'errors.annotate.sourceInvalid');
+  res.json(
+    await annotate({
+      instanceId: id(b.instanceId),
+      n8nWorkflowId: String(b.n8nWorkflowId ?? ''),
+      message: String(b.message ?? ''),
+      source: agentSource(source.slice('agent:'.length)),
+      versionNumber: b.versionNumber === undefined || b.versionNumber === null ? undefined : id(b.versionNumber),
+      allowedInstances: allowedFrom(b.allowedInstances),
+    }),
+  );
 });
 
 internalRouter.use((req, res) => {

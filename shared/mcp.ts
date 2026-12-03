@@ -15,6 +15,8 @@ export interface McpToken {
   hint: string;
   /** Erlaubte Instanzen; null = alle */
   instances: number[] | null;
+  /** Berechtigung „Änderungsnotizen“: Changelog lesen und das Warum an Versionen schreiben */
+  notes: boolean;
   createdAt: number;
   lastUsedAt: number | null;
 }

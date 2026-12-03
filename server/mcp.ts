@@ -57,6 +57,52 @@ export function createMcpEndpoint(clientIp: (req: Request) => string) {
   };
 }
 
+/**
+ * `/agent/v1/*` – dieselben Agent-Tokens als schlichte HTTP-API für Skripte und Werkzeuge ohne MCP-Client
+ * (Changelog lesen, Warum an Versionen schreiben). Der Dienst prüft Token und Berechtigung; der Core
+ * bremst Fehlversuche je Adresse wie bei /mcp. Kein Login, kein CORS.
+ */
+export function createAgentEndpoint(clientIp: (req: Request) => string) {
+  return async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const key = addressKey(clientIp(req));
+    const wait = throttle.wait(key);
+    if (wait > 0) {
+      res.setHeader('Retry-After', String(wait));
+      return void res.status(429).json({ error: requestT(req)('errors.auth.throttled', { seconds: wait }) });
+    }
+    const write = req.method === 'POST';
+    if (req.method !== 'GET' && !write) {
+      res.setHeader('Allow', 'GET, POST');
+      return void res.status(405).json({ error: 'Method not allowed' });
+    }
+    const headers: Record<string, string> = {
+      'X-Internal-Token': MCP_TOKEN,
+      Accept: 'application/json',
+      'Accept-Language': String(req.headers['accept-language'] ?? ''),
+      ...(write ? { 'Content-Type': 'application/json' } : {}),
+    };
+    if (typeof req.headers.authorization === 'string') headers.authorization = req.headers.authorization;
+    const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+    try {
+      const r = await fetch(`${MCP_URL}/v1/agent${req.path === '/' ? '' : req.path}${query}`, {
+        method: req.method,
+        headers,
+        body: write ? JSON.stringify(req.body ?? {}) : undefined,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (r.status === 401) throttle.failed(key);
+      else if (r.ok) throttle.succeeded(key);
+      const www = r.headers.get('www-authenticate');
+      if (www) res.setHeader('WWW-Authenticate', www);
+      res.status(r.status).type(r.headers.get('content-type') ?? 'application/json').send(Buffer.from(await r.arrayBuffer()));
+    } catch {
+      res.status(503).json({ error: requestT(req)('errors.mcp.unavailable') });
+    }
+  };
+}
+
 /** Leitet /api/mcp/* an die Verwaltung des Dienstes weiter. Muss nach requireAuth eingehängt werden. */
 export async function mcpAdminProxy(req: Request, res: Response) {
   const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';

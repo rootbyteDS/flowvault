@@ -19,11 +19,15 @@ import {
 } from './ai.ts';
 import { healthProxy, internalRouter } from './internal.ts';
 import { startServices } from './services.ts';
-import { createMcpEndpoint, mcpAdminProxy } from './mcp.ts';
+import { createAgentEndpoint, createMcpEndpoint, mcpAdminProxy } from './mcp.ts';
+import {
+  changelog, changelogQueryFrom, createCustomer, customerCondition, deleteCustomer, getCustomer, listCustomers, setManualMessage, updateCustomer,
+} from './changelog.ts';
+import { renderChangelogMarkdown } from '../shared/changelog.ts';
 import { createMobileEndpoint, notifyAdminProxy } from './notify.ts';
 import { promoteRouter } from './promote/router.ts';
-import { HttpError, languageWarning, requestT, t } from '../shared/i18n/server.ts';
-import { renderError, type Translator } from '../shared/i18n/index.ts';
+import { HttpError, languageWarning, requestT, serverLocale, t } from '../shared/i18n/server.ts';
+import { localeFromHeader, renderError, type Translator } from '../shared/i18n/index.ts';
 
 const parseAi = (v: unknown) => (v ? JSON.parse(String(v)) : null);
 
@@ -107,8 +111,10 @@ app.use(express.json({ limit: '1mb' }));
 // Interne API für Zusatzdienste (Health-, MCP-Dienst) – eigenes Token statt Login, siehe internal.ts
 app.use('/internal', internalRouter);
 
-// MCP für Agents – Agent-Token statt Login, nur lesend, siehe mcp.ts und services/mcp
+// MCP für Agents – Agent-Token statt Login, siehe mcp.ts und services/mcp
 app.all('/mcp', createMcpEndpoint(clientIp));
+// Dieselben Agent-Tokens als schlichte HTTP-API (Changelog lesen, Warum schreiben) – siehe services/mcp/app.ts
+app.use('/agent/v1', createAgentEndpoint(clientIp));
 
 // Mobile API für die Android-App – Gerätetoken statt Login, siehe notify.ts und services/notify
 app.use('/mobile/v1', createMobileEndpoint(clientIp));
@@ -327,6 +333,13 @@ app.get('/api/workflows', (req, res) => {
     where.push('w.instance_id = ?');
     params.push(num(req.query.instance));
   }
+  if (req.query.customer) {
+    const c = getCustomer(num(req.query.customer));
+    if (!c) throw new HttpError(404, 'errors.customer.notFound');
+    const cond = customerCondition(c);
+    where.push(cond.sql);
+    params.push(...cond.params);
+  }
   if (req.query.q) {
     where.push('(w.name LIKE ? OR w.tags LIKE ? OR w.n8n_id = ?)');
     const q = `%${String(req.query.q)}%`;
@@ -371,7 +384,7 @@ app.get('/api/workflows/:id', (req, res) => {
   if (!w) throw new HttpError(404, 'errors.workflow.notFound');
   const versions = db
     .prepare(
-      `SELECT id, number, hash, summary, message, n8n_version_id, n8n_updated_at, created_at, LENGTH(snapshot) AS size,
+      `SELECT id, number, hash, summary, message, message_source, message_at, n8n_version_id, n8n_updated_at, created_at, LENGTH(snapshot) AS size,
               ai_summary, ai_status, ai_error, ai_model
          FROM versions WHERE workflow_id = ? ORDER BY number DESC`,
     )
@@ -393,7 +406,7 @@ app.delete('/api/workflows/:id', (req, res) => {
 function versionMeta(id: number) {
   const v = db
     .prepare(
-      `SELECT v.id, v.workflow_id, v.number, v.hash, v.summary, v.message, v.n8n_version_id, v.n8n_updated_at, v.created_at,
+      `SELECT v.id, v.workflow_id, v.number, v.hash, v.summary, v.message, v.message_source, v.message_at, v.n8n_version_id, v.n8n_updated_at, v.created_at,
               v.ai_summary, v.ai_status, v.ai_error, v.ai_model,
               w.name AS workflow_name, w.instance_id, w.n8n_id
          FROM versions v JOIN workflows w ON w.id = v.workflow_id WHERE v.id = ?`,
@@ -411,8 +424,7 @@ app.get('/api/versions/:id', (req, res) => {
 });
 
 app.patch('/api/versions/:id', (req, res) => {
-  const msg = String(req.body?.message ?? '').trim().slice(0, 500);
-  db.prepare('UPDATE versions SET message = ? WHERE id = ?').run(msg || null, num(req.params.id));
+  setManualMessage(num(req.params.id), req.body?.message);
   res.json({ ok: true });
 });
 
@@ -478,6 +490,37 @@ app.post('/api/workflows/:id/refresh', async (req, res) => {
   } catch (e) {
     res.json({ ok: false, error: renderError(e, requestT(req)) });
   }
+});
+
+// ───────────────────────── Kunden & Changelog ─────────────────────────
+
+app.get('/api/customers', (_req, res) => {
+  res.json(
+    listCustomers().map((c) => {
+      const cond = customerCondition(c);
+      const { n } = db.prepare(`SELECT COUNT(*) AS n FROM workflows w WHERE w.deleted_at IS NULL AND ${cond.sql}`).get(...cond.params) as { n: number };
+      return { ...c, workflows: n };
+    }),
+  );
+});
+app.post('/api/customers', (req, res) => res.status(201).json(createCustomer(req.body ?? {})));
+app.put('/api/customers/:id', (req, res) => res.json(updateCustomer(num(req.params.id), req.body ?? {})));
+app.delete('/api/customers/:id', (req, res) => {
+  if (!deleteCustomer(num(req.params.id))) throw new HttpError(404, 'errors.customer.notFound');
+  res.json({ ok: true });
+});
+
+/** Changelog (Was + Warum) – als JSON oder mit `format=md` als Markdown-Datei. */
+app.get('/api/changelog', (req, res) => {
+  const q = changelogQueryFrom(req.query as Record<string, unknown>);
+  const log = changelog(q);
+  if (req.query.format !== 'md') return void res.json(log);
+  const h = req.headers['accept-language'];
+  const lang = localeFromHeader(Array.isArray(h) ? h.join(',') : h, serverLocale) === 'en' ? 'en' : 'de';
+  const title = q.customer ? `Changelog – ${q.customer.name}` : 'Changelog';
+  const file = `${(q.customer?.slug ?? 'flowvault')}-changelog.md`;
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file)}`);
+  res.type('text/markdown; charset=utf-8').send(renderChangelogMarkdown(log, { title, lang }));
 });
 
 // ───────────────────────── KI-Änderungstexte (Melious) ─────────────────────────

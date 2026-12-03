@@ -32,6 +32,23 @@ export const errors = {
   },
   workflow: { notFound: 'Workflow nicht gefunden' },
   version: { notFound: 'Version nicht gefunden' },
+  customer: {
+    nameMissing: 'Bitte einen Namen für den Kunden angeben',
+    nameTooLong: 'Der Name darf höchstens 80 Zeichen haben',
+    slugInvalid: 'Kürzel nur aus Kleinbuchstaben, Ziffern und Bindestrichen (höchstens 64 Zeichen)',
+    slugTaken: 'Das Kürzel „{slug}“ ist schon vergeben',
+    tagMissing: 'Bitte den n8n-Tag angeben, an dem die Workflows des Kunden erkannt werden',
+    tagInvalid: 'Der Tag darf höchstens 100 Zeichen haben und nicht mit Leerzeichen beginnen oder enden',
+    invalidInstances: 'Ungültige Auswahl der Instanzen',
+    notFound: 'Kunde nicht gefunden',
+  },
+  annotate: {
+    messageMissing: 'Bitte eine Nachricht angeben',
+    workflowMissing: 'Bitte die n8n-ID des Workflows angeben',
+    workflowNotFound: 'Workflow {id} ist in FlowVault nicht gesichert',
+    sourceInvalid: 'Agents schreiben nur mit einer Quelle, die mit „agent:“ beginnt',
+    instanceForbidden: 'Diese Instanz ist für das Token nicht freigegeben',
+  },
   restore: {
     modeInvalid: 'mode muss "overwrite" oder "copy" sein',
     workflowGone: 'Der Workflow existiert in n8n nicht mehr – bitte „Als Kopie anlegen“ verwenden.',

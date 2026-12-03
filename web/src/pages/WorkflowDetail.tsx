@@ -14,6 +14,7 @@ import { nodeVisual } from '../components/changes.tsx';
 import { Button, Card, ErrorBox, Modal, PageHeader, PageLoader, Status, Tabs, inputCls, useToast } from '../components/ui.tsx';
 import { cx, describeSummary, formatBytes, formatDate, n8nWorkflowUrl, shortType, timeAgo, versionTitle } from '../util.ts';
 import { message, t } from '../i18n.tsx';
+import { messageBody, messageTitle, MESSAGE_MAX } from '../../../shared/changelog.ts';
 
 type Tab = 'changes' | 'canvas' | 'json';
 
@@ -146,7 +147,7 @@ export function WorkflowDetail() {
                       <span className="ml-auto shrink-0 font-sans text-dim">{timeAgo(v.created_at)}</span>
                     </div>
                     <div className={cx('mt-1 line-clamp-2 text-[13px]', active ? 'text-text' : 'text-muted')}>
-                      {message(v.message) || versionTitle(v)}
+                      {messageTitle(message(v.message)) || versionTitle(v)}
                     </div>
                     {v.message && <div className="mt-0.5 truncate text-xs text-dim">{versionTitle(v)}</div>}
                     {v.ai_status === 'pending' && <div className="mt-0.5 text-xs text-dim">{t('workflow.generating')}</div>}
@@ -312,18 +313,47 @@ function VersionHeader({ v, latest, aiReady, health, workflowHealth, healthUnava
         </div>
       </div>
       <VersionHealthPanel h={health} wh={workflowHealth} unavailable={healthUnavailable} workflowActive={workflowActive} onRollback={onRollback} />
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+      <div className="mt-4 flex flex-wrap items-start justify-between gap-3 border-t border-line pt-4">
         {editing ? (
-          <div className="flex flex-1 gap-2">
-            <input className={inputCls} value={msg} onChange={(e) => setMsg(e.target.value)} placeholder={t('workflow.notePlaceholder')} autoFocus onKeyDown={(e) => e.key === 'Enter' && save()} />
-            <Button size="md" variant="primary" icon={<Check className="size-4" />} onClick={save} />
-            <Button size="md" variant="ghost" icon={<X className="size-4" />} onClick={() => { setEditing(false); setMsg(message(v.message)); }} />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <textarea
+              className={cx(inputCls, 'min-h-32 resize-y py-2 leading-relaxed')}
+              rows={6}
+              maxLength={MESSAGE_MAX}
+              value={msg}
+              onChange={(e) => setMsg(e.target.value)}
+              placeholder={t('workflow.notePlaceholder')}
+              autoFocus
+              onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === 'Enter' && save()}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-dim">{t('workflow.noteHint')}</span>
+              <div className="flex gap-2">
+                <Button size="md" variant="primary" icon={<Check className="size-4" />} onClick={save} />
+                <Button size="md" variant="ghost" icon={<X className="size-4" />} onClick={() => { setEditing(false); setMsg(message(v.message)); }} />
+              </div>
+            </div>
           </div>
         ) : (
-          <button onClick={() => setEditing(true)} className="group flex items-center gap-2 text-sm text-muted transition-colors hover:text-text">
-            <MessageSquare className="size-4" />
-            {v.message ? <span className="text-text">{message(v.message)}</span> : <span>{t('workflow.addNote')}</span>}
-            <Pencil className="size-4 opacity-0 transition-opacity group-hover:opacity-100" />
+          <button onClick={() => setEditing(true)} className="group flex min-w-0 flex-1 items-start gap-2 text-left text-sm text-muted transition-colors hover:text-text">
+            <MessageSquare className="mt-0.5 size-4 shrink-0" />
+            {v.message ? (
+              <span className="min-w-0">
+                <span className="block font-medium text-text">{messageTitle(message(v.message))}</span>
+                {messageBody(message(v.message)) && (
+                  <span className="mt-1 block whitespace-pre-wrap text-text/90">{messageBody(message(v.message))}</span>
+                )}
+                <span className="mt-1 block text-xs text-dim">
+                  {v.message_source?.startsWith('agent:')
+                    ? t('workflow.noteAgent', { name: v.message_source.slice('agent:'.length) })
+                    : t('workflow.noteManual')}
+                  {v.message_at ? ` · ${formatDate(v.message_at, true)}` : ''}
+                </span>
+              </span>
+            ) : (
+              <span>{t('workflow.addNote')}</span>
+            )}
+            <Pencil className="mt-0.5 size-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
           </button>
         )}
         {aiReady && !editing && (

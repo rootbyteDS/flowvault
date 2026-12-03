@@ -3,6 +3,7 @@ import type { ChangeSummary, Snapshot, WorkflowDiff } from '../../shared/diff.ts
 import { currentLocale, t } from './i18n.tsx';
 
 import type { FailingNode, HealthAlert, HealthSettings, HealthStatus, VersionHealth, WorkflowHealth } from '../../shared/executions.ts';
+import type { Customer } from '../../shared/changelog.ts';
 
 export type { ChangeSummary, Snapshot, WorkflowDiff };
 export type { FailingNode, HealthAlert, HealthSettings, HealthStatus, VersionHealth, WorkflowHealth };
@@ -157,10 +158,18 @@ export interface VersionItem {
   ai_error: string | null;
   ai_model: string | null;
   message: string | null;
+  /** 'manual' oder 'agent:<Tokenname>' */
+  message_source: string | null;
+  message_at: number | null;
   n8n_version_id: string | null;
   n8n_updated_at: string | null;
   created_at: number;
   size: number;
+}
+
+export interface CustomerItem extends Customer {
+  /** Vorhandene Workflows mit dem Tag des Kunden */
+  workflows: number;
 }
 
 export interface WorkflowDetail extends Omit<WorkflowListItem, 'last_summary'> {

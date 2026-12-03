@@ -138,6 +138,7 @@ export const workflows: Messages['workflows'] = {
   subtitle: 'Backed-up workflows of all instances',
   search: 'Name, tag or ID',
   allInstances: 'All instances',
+  allCustomers: 'All customers',
   status: {
     present: 'Existing',
     active: 'Active',

@@ -4,13 +4,23 @@ Alle für Nutzer relevanten Änderungen an FlowVault. Das Format folgt [Keep a C
 
 ## [Unreleased]
 
+## [0.3.21] – 2026-12-03
+
 ### Behoben
+
+- Android-App: Sicherheitsabfrage vor „Gerät abmelden & lokale Daten löschen“, scrollbare Detail- und Ignorieren-Bottom-Sheets (auch bei langen Stacktraces oder großer Schrift), Kopier-Bestätigung, robuster QR-Scanner (friert bei ungültigen QR-Codes nicht mehr ein), korrigierter UnifiedPush-Auswahlzustand ohne installierten Distributor sowie echte Suche mit leerem Anfangszustand, praxistauglichen Schnell-Filtern (ohne `v`) und direktem Sprung zur gefundenen Nachricht im Kanal.
+
+- Android-App: Fehlerquoten-Alarme blieben dauerhaft im Fokus-Posteingang hängen, wenn der Alarm in FlowVault bereits geschlossen war (z. B. im Web ignoriert). „Alarm ignorieren“ schließt solche Meldungen jetzt, und beim nächsten Abgleich räumt der Server verwaiste Alarm-Meldungen für alle Geräte auf. Der Fokus zeigt standardmäßig nur noch Ungelesenes: Lesen oder Ignorieren entfernt eine Meldung von dort und aus dem Zähler. Laufende Alarme stehen unabhängig vom Lesestatus unter „Offene Alarme“.
 
 - Beim freien Anordnen werden jetzt echte Positionen gespeichert. Widgets lassen sich gezielt in freie Spalten neben dem Ausführungsverlauf ziehen, ohne dass die automatische Sortierung sie zurücksetzt. Die Vorschau zeigt den Ablageort; überlappende Widgets weichen nach unten aus. Große und kleine Bildschirme behalten eigene Positionen. Bearbeitungsleisten liegen über den Kacheln und vergrößern sie nicht; leere Warnungen reservieren keinen Platz.
 
 - Dashboard-Widgets nutzen freie Flächen auch neben hohen Kacheln. Beispielsweise kann „Versionen“ direkt unter den kleinen Kennzahlen stehen, während rechts der Ausführungsverlauf weiterläuft. Die Platzierung passt sich an Inhalte und Größenänderungen an; freie Zwischenräume sind beim Ziehen ebenfalls als Ablageziele nutzbar.
 
 ### Hinzugefügt
+
+- **Änderungsnotizen für KI-Agents:** MCP-Tokens lassen sich mit der Berechtigung „Änderungsnotizen“ anlegen (standardmäßig aus, bestehende Tokens bleiben nur lesend). Solche Tokens bekommen die Tools `annotate_version`, `get_changelog` und `list_customers`: Nach einer Änderung in n8n sichert FlowVault den Workflow sofort und speichert die Begründung des Agents als Versionsnachricht. Eine vorhandene Nachricht wird nie überschrieben, nur ergänzt. Dieselben Funktionen gibt es als HTTP-API unter `/agent/v1` (`changelog`, `instances`, `customers`, `annotate`), auch für Skripte ohne MCP-Client. Der Changelog lässt sich nach Kunde, n8n-Tag, Instanz, Workflow und Zeitraum filtern.
+
+- **Kunden & Changelog:** Unter **Einstellungen → Kunden & Changelog** ordnet ein n8n-Tag (z. B. `kunde:prozess-fabrik`) Workflows einem Kunden zu, optional nur auf bestimmten Instanzen. Die Workflow-Liste filtert nach Kunde, und pro Kunde lässt sich der Changelog als Markdown herunterladen: pro Version Was, Warum und wer es begründet hat; fehlende Begründungen stehen als „Warum: offen“ darin.
 
 - **Mobile App & Benachrichtigungen (FlowVault Notify):** Neuer isolierter Dienst `services/notify` (`NOTIFY_PORT`, Standard `4300`, `data/notify.db`) mit Mobile-API (`/mobile/v1/*`) und passender Android-App im Ordner `android/` (Kotlin, Jetpack Compose, Offline-Cache, QR-Pairing). Die App ist konsequent auf **Einhand-Bedienung (Daumen-Zone)** und den **Golden Circle** ausgelegt: oberer passiver System-Puls-Sichtbereich ohne schwer erreichbare Kopfmenüs, durchgehende untere Daumen-Navigation (*Instanzen*, instanzübergreifender *Fokus*-Posteingang, unten verankerte *Suche*, *Schutz & Freigaben*), untere Filter- und Schnellaktionsleisten, Bottom-Sheets sowie beidseitige Wischgesten zum Markieren von Kanälen und einzelnen Nachrichten als gelesen oder ungelesen. Direkte **1-Tap-Quick-Links** springen aus Kanalzeilen, der unteren Kanalleiste und jeder Ereigniskarte unmittelbar in die **n8n-Instanz**, den **n8n-Workflow** oder die konkrete fehlgeschlagene **Execution** (`/workflow/<id>/executions/<execId>`). Zwei **Android-Startbildschirm-Widgets** (*4×2 Live-Monitor* mit Ereignisliste, „Alle gelesen“ & Sofort-Sync sowie *2×1 System-Puls*) aktualisieren sich in Echtzeit und lassen sich direkt aus der App anheften. Der standardmäßig aktive Echtzeit-Hintergrunddienst (`specialUse` ohne 6-Stunden-Abbruch) überwacht die aktive Standard-Netzroute, fängt kurze Proxy-/Stream-Rotationen über Generation-Guards und einen 12s-Offline-Puffer ohne Status-Flackern ab und prüft die nötigen Android-Freigaben inklusive Direkt-Selbsttest. Einrichtung unter **Einstellungen → Mobile App & Benachrichtigungen** (standardmäßig aus).
 
@@ -23,6 +33,12 @@ Alle für Nutzer relevanten Änderungen an FlowVault. Das Format folgt [Keep a C
 - Dashboard-Widget „Ausführungsverlauf“ mit Tageskacheln für Fehlerquote oder Fehleranzahl, Instanzfilter und automatisch mitwachsendem Zeitraum. Es nutzt die bereits gespeicherten Ausführungen, weist abgebrochene Läufe separat aus und zeigt Abrufprobleme, Datenalter sowie möglicherweise unvollständige Historie an.
 
 ### Geändert
+
+- Versionsnachrichten (Notizen) sind jetzt bis zu 10.000 statt 500 Zeichen lang und mehrzeilig im Git-Stil: Die erste Zeile ist der Titel in Listen, darunter steht die Begründung. Die Versionsansicht zeigt, ob die Notiz von Hand oder von einem Agent stammt.
+
+- Android-App (UI/UX-Überarbeitung, v0.6.0): Überarbeitete Navigation mit eindeutigem Alarm-/Ungelesen-Badge auf „Fokus“ und klar benanntem Tab „Einstellungen“ (mit Material-3-TimePicker und sofortigem Speichern für Ruhezeiten sowie Diagnose-Aktionen direkt in der Zuverlässigkeits-Karte statt permanentem Footer). Kompaktere Startansicht mit Klick-Hinweis auf der Status-Karte und sauberem Kanal-Menü statt fehlanfälligem Mini-Link. Entzerrte Nachrichtenkarten ohne doppeltes Detail-Accordion, Tages-Trenner und smartes Auto-Scroll im Chat (liest oben ungestört weiter und zeigt neue Meldungen über den FAB an), Viewfinder & Taschenlampe im QR-Scanner, verständliche Texte ohne Framework-Jargon, Android-15-Edge-to-Edge ohne doppeltes Bottom-Padding, verbesserter Kontrast mit Tabular-Nums, Haptik, Listen-Animationen, adaptives Launcher-Icon (inkl. Monochrom-Ebene) und größere Touch-Flächen in den Homescreen-Widgets.
+
+- Android-App: Aktionen auf Nachrichtenkarten sind jetzt echte Buttons mit klarer Hauptaktion (Rollback, sonst Ursachenanalyse) statt kleiner Textlinks. „Als gelesen“ sitzt als eigener Schalter oben rechts in jeder Karte; ein einmaliger Hinweis erklärt zusätzlich die Wischgeste. Fehlerquoten-Alarme haben direkt auf der Karte, im Detailfenster und in der Benachrichtigung die Aktion „Alarm ignorieren“. Die Auswahl erklärt, was passiert: Alarm nur für diese Workflow-Version ignorieren oder den Workflow für 1, 8 bzw. 24 Stunden stummschalten. Beides lässt sich einige Sekunden lang über „Rückgängig“ zurücknehmen.
 
 - Der Wiederherstellungsdialog erklärt, dass die Credential-Verweise der gewählten Version mit den heutigen Zugangsdaten verwendet werden und gelöschte oder neu angelegte Credentials in n8n neu zugewiesen werden müssen. Beim Kopieren zwischen Instanzen weist er auf die erforderlichen Zuordnungen und vorhandenen Ziel-Credentials hin.
 
@@ -65,5 +81,6 @@ Erstes veröffentlichtes Release. Die vorherigen Versionsnummern (0.1.0 bis 0.2.
 - Ausgehende Requests folgen keinen Weiterleitungen; Cloud-Metadaten-Adressen sind gesperrt.
 - Zugangsdaten, Webhook-Adressen und zufällig wirkende Schlüssel werden entfernt, bevor Workflow-Änderungen an die KI gehen.
 
-[Unreleased]: https://github.com/rootbyteDS/flowvault/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/rootbyteDS/flowvault/compare/v0.3.21...HEAD
+[0.3.21]: https://github.com/rootbyteDS/flowvault/compare/v0.3.0...v0.3.21
 [0.3.0]: https://github.com/rootbyteDS/flowvault/releases/tag/v0.3.0

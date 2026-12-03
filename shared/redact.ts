@@ -120,3 +120,18 @@ export function redactText(text: string | null | undefined, max = 300): string |
     .replace(EMAIL, '$1***@$2');
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
+
+/**
+ * Wie `redactText`, aber zeilenweise: Zeilenumbrüche bleiben erhalten (für Versionsnachrichten im
+ * Git-Stil). Jede Zeile wird einzeln geschwärzt, das Ganze auf `max` Zeichen begrenzt.
+ */
+export function redactLines(text: string | null | undefined, max = 10_000): string | null {
+  if (!text) return null;
+  const s = text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => redactText(line, max) ?? '')
+    .join('\n')
+    .trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s || null;
+}

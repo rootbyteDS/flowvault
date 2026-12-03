@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,12 +24,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.MarkChatUnread
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -61,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,11 +90,10 @@ private enum class ChannelFilter(val label: String) {
 }
 
 /**
- * Einhand-Startansicht (Thumb-Zone First + Golden Circle):
- * - Oberes Drittel: Ruhiger Sichtbereich (WHY System-Puls) ohne schwer erreichbare Menüs.
- *   Drückt die erste Instanz-Kachel ergonomisch in die Daumen-Zone (One-UI-Prinzip).
- * - Mitte/Unten: Instanz-Liste mit Pull-to-Refresh & beidseitiger Wischgeste (Links ODER Rechts).
- * - Ganz unten: Filter-Chips, „Alle gelesen“ & Sync direkt über der unteren Daumen-Navigation.
+ * Startansicht „Instanzen“:
+ * - Kompakter System-Puls oben mit klarer Klick-Affordance bei Handlungsbedarf.
+ * - Instanz-Liste mit Pull-to-Refresh, Swipe (Gelesen/Ungelesen) & sauberem ⋯-Menü.
+ * - Einzelne Filter- & Aktionsleiste direkt über der unteren Navigation.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -99,11 +103,13 @@ fun ChannelsScreen(
     onOpenFocus: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val channels by vm.channels.collectAsState()
     val openAlerts by vm.openAlerts.collectAsState()
     val connState by vm.connectionState.collectAsState()
     val busy by vm.busy.collectAsState()
+    val nowMs = rememberRelativeTimeTick()
 
     var permStatus by remember { mutableStateOf(PermissionHelper.check(context)) }
     var filter by remember { mutableStateOf(ChannelFilter.ALL) }
@@ -142,8 +148,7 @@ fun ChannelsScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
-                // ─── 1. GOLDEN CIRCLE WHY: Oberer Sichtbereich (schiebt Liste in Daumen-Reichweite) ───
-                item(key = "one-ui-why-header") {
+                item(key = "pulse-header") {
                     ReachabilityPulseHeader(
                         connState = connState,
                         openAlertsCount = openAlerts.size,
@@ -163,7 +168,6 @@ fun ChannelsScreen(
                     }
                 }
 
-                // ─── 2. WHAT: Überwachte Instanz-Kanäle in bequemer Daumenhöhe ───
                 if (filtered.isEmpty()) {
                     item(key = "empty") {
                         Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -174,35 +178,45 @@ fun ChannelsScreen(
                         }
                     }
                 } else {
-                    item(key = "gesture-hint") {
-                        Text(
-                            "Links oder rechts wischen = Gelesen/Ungelesen · Gedrückt halten = Optionen",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FvColors.Dim,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                        )
+                    item(key = "section-label") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "INSTANZEN (${filtered.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = FvColors.Dim,
+                            )
+                        }
                     }
                 }
 
                 items(filtered, key = { it.instanceId }) { ch ->
-                    SwipeableChannelRow(
-                        channel = ch,
-                        onClick = { onOpenChannel(ch.instanceId, ch.name) },
-                        onLongClick = { contextChannel = ch },
-                        onOpenInstanceWeb = ch.instanceUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                            { openExternalUrl(context, url) }
-                        },
-                        onToggleRead = {
-                            if (ch.unreadCount > 0) vm.markChannelRead(ch.instanceId)
-                            else vm.markChannelUnread(ch.instanceId)
-                        },
-                    )
-                    HorizontalDivider(color = FvColors.Line, modifier = Modifier.padding(start = 76.dp))
+                    Column(modifier = Modifier.animateItem()) {
+                        SwipeableChannelRow(
+                            channel = ch,
+                            nowMs = nowMs,
+                            onClick = { onOpenChannel(ch.instanceId, ch.name) },
+                            onLongClick = { contextChannel = ch },
+                            onOpenMenu = { contextChannel = ch },
+                            onToggleRead = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (ch.unreadCount > 0) vm.markChannelRead(ch.instanceId)
+                                else vm.markChannelUnread(ch.instanceId)
+                            },
+                        )
+                        HorizontalDivider(color = FvColors.Line, modifier = Modifier.padding(start = 74.dp))
+                    }
                 }
             }
         }
 
-        // ─── 3. HOW: Untere Daumen-Steuerleiste (Filter, Alle gelesen, Sync) ───
+        // ─── Schlanke untere Filter- & Aktionsleiste ───
         HorizontalDivider(color = FvColors.Line2)
         Row(
             modifier = Modifier
@@ -228,14 +242,17 @@ fun ChannelsScreen(
                         label = { Text(chipLabel, style = MaterialTheme.typography.labelMedium) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = FvColors.AccentStrong,
-                            selectedLabelColor = FvColors.Text,
+                            selectedLabelColor = Color.White,
                         ),
                     )
                 }
             }
 
             if (totalUnread > 0) {
-                IconButton(onClick = { vm.markAllRead() }) {
+                IconButton(onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    vm.markAllRead()
+                }) {
                     Icon(Icons.Default.DoneAll, contentDescription = "Alle als gelesen markieren", tint = FvColors.Add)
                 }
             }
@@ -251,7 +268,13 @@ fun ChannelsScreen(
             onDismissRequest = { contextChannel = null },
             containerColor = FvColors.Panel,
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(ch.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = FvColors.Text)
                 Text(
                     if (ch.unreadCount > 0) "${ch.unreadCount} ungelesene Meldung(en)" else "Alle Meldungen gelesen",
@@ -277,7 +300,7 @@ fun ChannelsScreen(
                     Button(
                         onClick = { vm.markChannelRead(ch.instanceId); contextChannel = null },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong),
+                        colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong, contentColor = Color.White),
                     ) {
                         Icon(Icons.Default.MarkChatRead, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -309,7 +332,7 @@ fun ChannelsScreen(
                         Text("Dauerhaft stummschalten", color = FvColors.Del)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -336,11 +359,13 @@ private fun ReachabilityPulseHeader(
         ConnectionState.OFFLINE -> "FlowVault · Offline (Auto-Reconnect)"
     }
 
+    val clickable = openAlertsCount > 0 || totalUnread > 0
     val cardBg: Color
     val cardBorder: Color
     val statusColor: Color
     val headline: String
     val subtitle: String
+    val ctaLabel: String?
 
     when {
         openAlertsCount > 0 -> {
@@ -348,7 +373,8 @@ private fun ReachabilityPulseHeader(
             cardBorder = FvColors.Del.copy(alpha = 0.45f)
             statusColor = FvColors.Del
             headline = "$openAlertsCount kritische Störung${if (openAlertsCount == 1) "" else "en"}"
-            subtitle = "Mindestens ein Workflow verliert Ausführungen. Öffne unten „Fokus“ für Diagnose & Rollback."
+            subtitle = "Mindestens ein Workflow verliert Ausführungen."
+            ctaLabel = "Im Fokus prüfen"
         }
         totalUnread > 0 -> {
             cardBg = FvColors.Accent.copy(alpha = 0.14f)
@@ -356,6 +382,7 @@ private fun ReachabilityPulseHeader(
             statusColor = FvColors.AccentHi
             headline = "$totalUnread ungelesene Meldung${if (totalUnread == 1) "" else "en"}"
             subtitle = "Keine kritische Regression offen – neue Ereignisse stehen bereit."
+            ctaLabel = "Posteingang öffnen"
         }
         else -> {
             cardBg = FvColors.Add.copy(alpha = 0.10f)
@@ -363,41 +390,62 @@ private fun ReachabilityPulseHeader(
             statusColor = FvColors.Add
             headline = "Alle Systeme laufen ruhig"
             subtitle = "$channelsCount überwachte Instanz${if (channelsCount == 1) "" else "en"} · keine offenen Störungen."
+            ctaLabel = null
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 196.dp)
-            .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.Bottom,
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(connDot))
             Text(connLabel, style = MaterialTheme.typography.labelMedium, color = FvColors.Muted)
         }
         Spacer(Modifier.height(10.dp))
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(cardBg)
-                .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
-                .clickable { if (openAlertsCount > 0 || totalUnread > 0) onOpenFocus() }
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                .clickable(enabled = clickable, onClick = onOpenFocus)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(
-                    if (openAlertsCount > 0) Icons.Default.Warning else Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = statusColor,
-                    modifier = Modifier.size(24.dp),
-                )
-                Text(headline, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = FvColors.Text)
+            Icon(
+                when {
+                    openAlertsCount > 0 -> Icons.Default.Warning
+                    totalUnread > 0 -> Icons.Default.Inbox
+                    else -> Icons.Default.CheckCircle
+                },
+                contentDescription = null,
+                tint = statusColor,
+                modifier = Modifier.size(24.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(headline, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FvColors.Text)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = FvColors.Muted)
+                if (ctaLabel != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            ctaLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (openAlertsCount > 0) Color(0xFFFF8E92) else FvColors.AccentHi,
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = if (openAlertsCount > 0) Color(0xFFFF8E92) else FvColors.AccentHi,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = FvColors.Muted)
         }
     }
 }
@@ -435,7 +483,7 @@ internal fun PermissionNudgeBanner(
             if (!status.batteryUnrestricted) {
                 Button(
                     onClick = onFixBattery,
-                    colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong),
+                    colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Text("Akku freigeben", style = MaterialTheme.typography.labelMedium)
@@ -457,9 +505,10 @@ internal fun PermissionNudgeBanner(
 @Composable
 private fun SwipeableChannelRow(
     channel: ChannelEntity,
+    nowMs: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onOpenInstanceWeb: (() -> Unit)?,
+    onOpenMenu: () -> Unit,
     onToggleRead: () -> Unit,
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
@@ -467,7 +516,7 @@ private fun SwipeableChannelRow(
             if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
                 onToggleRead()
             }
-            false // Beidseitiger Daumen-Swipe für Rechts- & Linkshänder, federt sauber zurück
+            false
         },
     )
 
@@ -502,9 +551,10 @@ private fun SwipeableChannelRow(
             Box(Modifier.background(FvColors.Bg)) {
                 ChannelRow(
                     channel = channel,
+                    nowMs = nowMs,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    onOpenInstanceWeb = onOpenInstanceWeb,
+                    onOpenMenu = onOpenMenu,
                 )
             }
         },
@@ -515,12 +565,13 @@ private fun SwipeableChannelRow(
 @Composable
 private fun ChannelRow(
     channel: ChannelEntity,
+    nowMs: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onOpenInstanceWeb: (() -> Unit)?,
+    onOpenMenu: () -> Unit,
 ) {
     val avatarColor = parseHexColor(channel.color)
-    val muted = channel.mutedUntil != null && (channel.mutedUntil == -1L || channel.mutedUntil > System.currentTimeMillis())
+    val muted = channel.mutedUntil != null && (channel.mutedUntil == -1L || channel.mutedUntil > nowMs)
     val hasUnread = channel.unreadCount > 0
     val initials = channel.name.trim().split(" ").take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifEmpty { "FV" }
 
@@ -528,13 +579,13 @@ private fun ChannelRow(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(contentAlignment = Alignment.BottomEnd) {
             Box(
                 modifier = Modifier
-                    .size(50.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
                     .background(avatarColor.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,
@@ -571,7 +622,7 @@ private fun ChannelRow(
                 )
                 channel.lastMessageAt?.let { ts ->
                     Text(
-                        formatRelativeTime(ts),
+                        formatRelativeTime(ts, nowMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (hasUnread) FvColors.AccentHi else FvColors.Dim,
                         fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,
@@ -588,8 +639,12 @@ private fun ChannelRow(
                     preview,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (hasUnread) FvColors.Text else FvColors.Muted,
-                    fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal,
+                    color = when {
+                        channel.openAlerts > 0 -> Color(0xFFFF8E92)
+                        hasUnread -> FvColors.Text
+                        else -> FvColors.Muted
+                    },
+                    fontWeight = if (hasUnread || channel.openAlerts > 0) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -600,30 +655,28 @@ private fun ChannelRow(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(FvColors.Accent)
+                            .background(if (channel.openAlerts > 0) FvColors.Del else FvColors.AccentStrong)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
                             if (channel.unreadCount > 99) "99+" else "${channel.unreadCount}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = FvColors.Text,
+                            color = Color.White,
                         )
                     }
                 }
             }
         }
 
-        if (onOpenInstanceWeb != null) {
-            Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onOpenInstanceWeb, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = "n8n-Instanz öffnen",
-                    tint = FvColors.Dim,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+        // Standard 48dp IconButton für Kanal-Optionen statt kleinem fehlanfälligen Browser-Button
+        IconButton(onClick = onOpenMenu) {
+            Icon(
+                Icons.Default.MoreHoriz,
+                contentDescription = "Kanal-Optionen",
+                tint = FvColors.Dim,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

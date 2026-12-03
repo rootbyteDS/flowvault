@@ -25,6 +25,26 @@ import kotlinx.coroutines.launch
 import okhttp3.sse.EventSource
 import java.util.concurrent.atomic.AtomicLong
 
+/** Kurzmeldung unten im Bildschirm, optional mit einer Aktion wie „Rückgängig“. */
+data class Banner(
+    val text: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
+)
+
+/** So lange bleibt „Rückgängig“ möglich; entspricht ungefähr `SnackbarDuration.Long`. */
+const val UNDO_WINDOW_MS = 10_000L
+
+internal fun formatMuteDuration(durationMs: Long): String {
+    val hours = durationMs / 3_600_000L
+    return when {
+        hours >= 24 && hours % 24 == 0L -> if (hours == 24L) "für 24 Stunden" else "für ${hours / 24} Tage"
+        hours == 1L -> "für 1 Stunde"
+        hours > 1 -> "für $hours Stunden"
+        else -> "für ${durationMs / 60_000L} Minuten"
+    }
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FlowVaultApp
     private val repo = app.repository
@@ -32,6 +52,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isPaired = MutableStateFlow(prefs.isPaired)
     val isPaired: StateFlow<Boolean> = _isPaired.asStateFlow()
+
+    private val _deliveryMode = MutableStateFlow(prefs.deliveryMode)
+    val deliveryMode: StateFlow<DeliveryMode> = _deliveryMode.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -45,8 +68,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _rollbackBusy = MutableStateFlow(false)
     val rollbackBusy: StateFlow<Boolean> = _rollbackBusy.asStateFlow()
 
-    private val _bannerMessage = MutableStateFlow<String?>(null)
-    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+    private val _banner = MutableStateFlow<Banner?>(null)
+    val banner: StateFlow<Banner?> = _banner.asStateFlow()
+
+    /** Alarme, deren Ignorierung vorgemerkt ist und noch rückgängig gemacht werden kann. */
+    val pendingAlertDismissals: StateFlow<Set<Int>> = repo.pendingAlertDismissals
 
     val connectionState: StateFlow<ConnectionState> = repo.connectionState
     val lastHeartbeatAt: StateFlow<Long> = repo.lastHeartbeatFlow
@@ -77,11 +103,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearBanner() {
-        _bannerMessage.value = null
+        _banner.value = null
     }
 
-    fun showBanner(msg: String) {
-        _bannerMessage.value = msg
+    fun showBanner(msg: String?) {
+        _banner.value = msg?.let { Banner(it) }
     }
 
     fun setActiveInstance(instanceId: Int?) {
@@ -99,15 +125,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun pair(serverUrl: String, code: String, deviceName: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             _busy.value = true
-            _bannerMessage.value = null
+            showBanner(null)
             try {
                 repo.pair(serverUrl, code, deviceName)
+                _deliveryMode.value = prefs.deliveryMode
                 _isPaired.value = true
                 SyncWorker.schedulePeriodic(app)
                 ensureRealtimeRunningIfConfigured()
                 onSuccess()
             } catch (e: Exception) {
-                _bannerMessage.value = e.message ?: "Kopplung fehlgeschlagen"
+                showBanner(e.message ?: "Kopplung fehlgeschlagen")
             } finally {
                 _busy.value = false
             }
@@ -121,7 +148,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 repo.syncFull(notifyNew = false)
             } catch (e: Exception) {
-                _bannerMessage.value = e.message ?: "Sync fehlgeschlagen"
+                showBanner(e.message ?: "Sync fehlgeschlagen")
             } finally {
                 _busy.value = false
             }
@@ -132,7 +159,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!prefs.isPaired) return
         if (prefs.deliveryMode == DeliveryMode.REALTIME_SERVICE) {
             RealtimeSyncService.reconnectNow(app)
-            _bannerMessage.value = "Echtzeit-Verbindung wird neu aufgebaut…"
+            showBanner("Echtzeit-Verbindung wird neu aufgebaut…")
         } else {
             startForegroundStream()
             refresh()
@@ -144,9 +171,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             try {
                 repo.sendSelfTest()
-                _bannerMessage.value = "Test-Signal ausgelöst – Benachrichtigung sollte sofort erscheinen"
+                showBanner("Test-Signal ausgelöst – Benachrichtigung sollte sofort erscheinen")
             } catch (e: Exception) {
-                _bannerMessage.value = e.message ?: "Test fehlgeschlagen"
+                showBanner(e.message ?: "Test fehlgeschlagen")
             } finally {
                 _busy.value = false
             }
@@ -160,7 +187,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 repo.analyzeMessage(seq)
             } catch (e: Exception) {
-                _bannerMessage.value = e.message ?: "Fehleranalyse fehlgeschlagen"
+                showBanner(e.message ?: "Fehleranalyse fehlgeschlagen")
             } finally {
                 _analyzingSeqs.value = _analyzingSeqs.value - seq
             }
@@ -175,7 +202,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val challenge = repo.requestRollbackChallenge(workflowId, targetVersionId)
                 _pendingRollback.value = challenge
             } catch (e: Exception) {
-                _bannerMessage.value = e.message ?: "Rollback konnte nicht vorbereitet werden"
+                showBanner(e.message ?: "Rollback konnte nicht vorbereitet werden")
             } finally {
                 _rollbackBusy.value = false
             }
@@ -192,10 +219,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val res = repo.executeSignedRollback(challenge)
                 _pendingRollback.value = null
-                _bannerMessage.value = "Version v${res.restoredFromNumber} erfolgreich in n8n zurückgespielt"
+                showBanner("Version v${res.restoredFromNumber} erfolgreich in n8n zurückgespielt")
             } catch (e: Exception) {
                 _pendingRollback.value = null
-                _bannerMessage.value = e.message ?: "Rollback fehlgeschlagen"
+                showBanner(e.message ?: "Rollback fehlgeschlagen")
             } finally {
                 _rollbackBusy.value = false
             }
@@ -205,21 +232,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun markChannelRead(instanceId: Int) {
         viewModelScope.launch {
             runCatching { repo.markChannelRead(instanceId) }
-                .onSuccess { _bannerMessage.value = "Kanal als gelesen markiert" }
+                .onSuccess { showBanner("Kanal als gelesen markiert") }
         }
     }
 
     fun markAllRead() {
         viewModelScope.launch {
             runCatching { repo.markAllRead() }
-                .onSuccess { _bannerMessage.value = "Alle Meldungen als gelesen markiert" }
+                .onSuccess { showBanner("Alle Meldungen als gelesen markiert") }
         }
     }
 
     fun markChannelUnread(instanceId: Int) {
         viewModelScope.launch {
             runCatching { repo.markChannelUnread(instanceId) }
-                .onSuccess { _bannerMessage.value = "Kanal als ungelesen markiert" }
+                .onSuccess { showBanner("Kanal als ungelesen markiert") }
         }
     }
 
@@ -227,7 +254,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching { repo.setMessageUnread(seq, instanceId, unread) }
                 .onSuccess {
-                    _bannerMessage.value = if (unread) "Als ungelesen markiert" else "Als gelesen markiert"
+                    showBanner(if (unread) "Als ungelesen markiert" else "Als gelesen markiert")
                 }
         }
     }
@@ -236,26 +263,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching { repo.muteInstance(instanceId, durationMs) }
                 .onSuccess {
-                    _bannerMessage.value = if (durationMs == null) "Stummschaltung aufgehoben" else "Kanal stummgeschaltet"
+                    showBanner(if (durationMs == null) "Stummschaltung aufgehoben" else "Kanal stummgeschaltet")
                 }
-                .onFailure { _bannerMessage.value = it.message }
+                .onFailure { showBanner(it.message) }
         }
     }
 
     fun muteWorkflow(workflowId: Int, durationMs: Long?) {
         viewModelScope.launch {
             runCatching { repo.muteWorkflow(workflowId, durationMs) }
-                .onSuccess { _bannerMessage.value = "Workflow stummgeschaltet" }
-                .onFailure { _bannerMessage.value = it.message }
+                .onSuccess { showBanner(if (durationMs == null) "Stummschaltung aufgehoben" else "Workflow stummgeschaltet") }
+                .onFailure { showBanner(it.message) }
         }
     }
 
-    fun dismissAlert(alertId: Int) {
+    /** Schaltet einen Workflow für [durationMs] stumm und bietet direkt „Rückgängig“ an. */
+    fun muteWorkflowWithUndo(workflowId: Int, workflowName: String?, durationMs: Long) {
         viewModelScope.launch {
-            runCatching { repo.dismissAlert(alertId) }
-                .onSuccess { _bannerMessage.value = "Warnung ausgeblendet" }
-                .onFailure { _bannerMessage.value = it.message }
+            runCatching { repo.muteWorkflow(workflowId, durationMs) }
+                .onSuccess {
+                    val who = workflowName?.let { "„$it“" } ?: "Workflow"
+                    _banner.value = Banner(
+                        text = "$who ${formatMuteDuration(durationMs)} stummgeschaltet",
+                        actionLabel = "Rückgängig",
+                        onAction = { muteWorkflow(workflowId, null) },
+                    )
+                }
+                .onFailure { showBanner(it.message ?: "Stummschalten fehlgeschlagen") }
         }
+    }
+
+    /**
+     * Ignoriert einen Fehlerquoten-Alarm für die aktuelle Workflow-Version.
+     * Der Server-Aufruf läuft erst nach dem Rückgängig-Fenster, weil sich ein ignorierter Alarm
+     * serverseitig nicht wieder öffnen lässt.
+     */
+    fun ignoreAlert(alertId: Int) {
+        if (alertId in repo.pendingAlertDismissals.value) return
+        repo.scheduleAlertDismiss(alertId, UNDO_WINDOW_MS) { e ->
+            showBanner(e.message ?: "Alarm konnte nicht ignoriert werden")
+        }
+        _banner.value = Banner(
+            text = "Alarm für diese Version ignoriert",
+            actionLabel = "Rückgängig",
+            onAction = { undoIgnoreAlert(alertId) },
+        )
+    }
+
+    private fun undoIgnoreAlert(alertId: Int) {
+        showBanner(if (repo.cancelAlertDismiss(alertId)) "Alarm ist wieder aktiv" else "Alarm wurde bereits ignoriert")
     }
 
     fun setDeliveryMode(mode: DeliveryMode, distributorPackage: String? = null) {
@@ -267,33 +323,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         RealtimeSyncService.stop(app)
                         val pkg = distributorPackage ?: UnifiedPushManager.discoverDistributors(app).firstOrNull()?.packageName
                         if (pkg == null) {
-                            _bannerMessage.value = "Kein UnifiedPush-Distributor (z. B. ntfy) gefunden"
+                            showBanner("Kein UnifiedPush-Distributor (z. B. ntfy) gefunden")
                             return@launch
                         }
                         prefs.unifiedPushDistributor = pkg
                         prefs.deliveryMode = DeliveryMode.UNIFIED_PUSH
+                        _deliveryMode.value = DeliveryMode.UNIFIED_PUSH
                         UnifiedPushManager.register(app, pkg)
                         startForegroundStream()
-                        _bannerMessage.value = "UnifiedPush-Registrierung angefordert…"
+                        showBanner("UnifiedPush-Registrierung angefordert…")
                     }
                     DeliveryMode.REALTIME_SERVICE -> {
                         stopForegroundStream()
                         prefs.unifiedPushDistributor?.let { UnifiedPushManager.unregister(app, it) }
                         repo.updateDelivery(DeliveryMode.REALTIME_SERVICE, null)
+                        _deliveryMode.value = DeliveryMode.REALTIME_SERVICE
                         RealtimeSyncService.start(app)
-                        _bannerMessage.value = "Echtzeit-Schutz im Hintergrund aktiviert"
+                        showBanner("Echtzeit-Schutz im Hintergrund aktiviert")
                     }
                     DeliveryMode.PERIODIC -> {
                         prefs.unifiedPushDistributor?.let { UnifiedPushManager.unregister(app, it) }
                         RealtimeSyncService.stop(app)
                         repo.updateDelivery(DeliveryMode.PERIODIC, null)
+                        _deliveryMode.value = DeliveryMode.PERIODIC
                         SyncWorker.schedulePeriodic(app)
                         startForegroundStream()
-                        _bannerMessage.value = "Sparmodus (15-Min.-Sync) aktiviert"
+                        showBanner("Sparmodus (15-Min.-Sync) aktiviert")
                     }
                 }
             } catch (e: Exception) {
-                _bannerMessage.value = e.message ?: "Einstellung konnte nicht gespeichert werden"
+                showBanner(e.message ?: "Einstellung konnte nicht gespeichert werden")
             }
         }
     }
@@ -301,8 +360,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveQuietHours(qh: QuietHoursDto) {
         viewModelScope.launch {
             runCatching { repo.updateQuietHours(qh) }
-                .onSuccess { _bannerMessage.value = "Ruhezeiten gespeichert" }
-                .onFailure { _bannerMessage.value = it.message }
+                .onSuccess { showBanner("Ruhezeiten gespeichert") }
+                .onFailure { showBanner(it.message) }
         }
     }
 
@@ -317,6 +376,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             SyncWorker.cancelAll(app)
             prefs.unifiedPushDistributor?.let { UnifiedPushManager.unregister(app, it) }
             repo.unpair()
+            _deliveryMode.value = prefs.deliveryMode
             _isPaired.value = false
         }
     }

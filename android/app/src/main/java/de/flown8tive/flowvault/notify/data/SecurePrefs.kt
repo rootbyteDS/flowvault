@@ -88,6 +88,11 @@ class SecurePrefs(context: Context) {
         get() = prefs.getLong("last_heartbeat_at", 0L)
         set(value) = prefs.edit().putLong("last_heartbeat_at", value).apply()
 
+    /** Einmaliger Hinweis im Kanalverlauf, dass Wischen gelesen/ungelesen umschaltet. */
+    var swipeHintSeen: Boolean
+        get() = prefs.getBoolean("swipe_hint_seen", false)
+        set(value) = prefs.edit().putBoolean("swipe_hint_seen", value).apply()
+
     var quietHours: QuietHoursDto
         get() {
             val raw = prefs.getString("quiet_hours", null) ?: return QuietHoursDto()

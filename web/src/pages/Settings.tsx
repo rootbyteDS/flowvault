@@ -6,6 +6,7 @@ import { Button, Card, ErrorBox, Field, InfoTip, PageHeader, Status, Switch, inp
 import { AdminSettings } from '../components/AdminSettings.tsx';
 import { SystemSettings } from '../components/SystemSettings.tsx';
 import { McpSettings } from '../components/McpSettings.tsx';
+import { CustomerSettings } from '../components/CustomerSettings.tsx';
 import { NotifySettings } from '../components/NotifySettings.tsx';
 import { HowItWorks, explainPollError } from '../components/health.tsx';
 import { LanguageSelect } from '../components/LanguageSelect.tsx';
@@ -318,6 +319,7 @@ export function SettingsPage() {
         </Card>
         <HealthCard />
         <AiCard />
+        <CustomerSettings />
         <McpSettings />
         <NotifySettings />
         <AdminSettings />

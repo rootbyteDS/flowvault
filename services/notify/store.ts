@@ -898,6 +898,50 @@ export function createStore(db: DatabaseSync) {
       return { message: toMessage(created), created: true, updated: false, shouldPush: true };
     },
 
+    /** Instanz einer Alarm-Meldung, auch wenn der Alarm im Core nicht mehr offen ist. */
+    alertInstanceId(alertId: number): number | null {
+      const row = db.prepare('SELECT instance_id FROM messages WHERE alert_id = ? ORDER BY seq DESC LIMIT 1').get(alertId) as
+        | { instance_id: number }
+        | undefined;
+      return row?.instance_id ?? null;
+    },
+
+    /**
+     * Schließt offene Alarm-Meldungen ohne Entwarnung (ignoriert oder im Core nicht mehr offen).
+     * `resolved_by_seq = -1` markiert „ohne Entwarnungsmeldung geschlossen“; `updated_seq` sorgt dafür,
+     * dass alle Geräte die Änderung beim nächsten Abgleich erhalten.
+     */
+    closeAlertMessages(alertIds: number[]): NotifyMessage[] {
+      if (alertIds.length === 0) return [];
+      const now = Date.now();
+      const closed: NotifyMessage[] = [];
+      const select = db.prepare(
+        `SELECT seq FROM messages
+          WHERE alert_id = ? AND kind IN ('alert_opened', 'alert_escalated') AND resolved_by_seq IS NULL`,
+      );
+      const update = db.prepare('UPDATE messages SET resolved_by_seq = -1, updated_seq = ?, updated_at = ? WHERE seq = ?');
+      const read = db.prepare('SELECT * FROM messages WHERE seq = ?');
+      for (const alertId of new Set(alertIds)) {
+        for (const { seq } of select.all(alertId) as { seq: number }[]) {
+          update.run(nextUpdateSeq(), now, seq);
+          closed.push(toMessage(read.get(seq) as unknown as MessageRow));
+        }
+      }
+      return closed;
+    },
+
+    /** Alarm-Meldungen, die hier noch offen sind, deren Alarm der Core aber nicht mehr als offen führt. */
+    staleOpenAlertIds(openAlertIds: number[]): number[] {
+      const open = new Set(openAlertIds);
+      const rows = db
+        .prepare(
+          `SELECT DISTINCT alert_id FROM messages
+            WHERE alert_id IS NOT NULL AND kind IN ('alert_opened', 'alert_escalated') AND resolved_by_seq IS NULL`,
+        )
+        .all() as { alert_id: number }[];
+      return rows.map((r) => r.alert_id).filter((id) => !open.has(id));
+    },
+
     latestSeq(): number {
       const a = Number(getSetting('update_seq') ?? '0');
       const b = (db.prepare('SELECT COALESCE(MAX(updated_seq), 0) AS m FROM messages').get() as { m: number }).m;

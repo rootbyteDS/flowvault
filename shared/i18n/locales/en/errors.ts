@@ -33,6 +33,23 @@ export const errors: Messages['errors'] = {
   },
   workflow: { notFound: 'Workflow not found' },
   version: { notFound: 'Version not found' },
+  customer: {
+    nameMissing: 'Please enter a name for the customer',
+    nameTooLong: 'The name can have at most 80 characters',
+    slugInvalid: 'Short name may only contain lowercase letters, digits and hyphens (at most 64 characters)',
+    slugTaken: 'The short name "{slug}" is already taken',
+    tagMissing: 'Please enter the n8n tag that marks the customer\'s workflows',
+    tagInvalid: 'The tag can have at most 100 characters and must not start or end with a space',
+    invalidInstances: 'Invalid selection of instances',
+    notFound: 'Customer not found',
+  },
+  annotate: {
+    messageMissing: 'Please provide a message',
+    workflowMissing: 'Please provide the n8n ID of the workflow',
+    workflowNotFound: 'Workflow {id} is not backed up in FlowVault',
+    sourceInvalid: 'Agents write only with a source that starts with “agent:”',
+    instanceForbidden: 'This instance is not allowed for the token',
+  },
   restore: {
     modeInvalid: 'mode must be "overwrite" or "copy"',
     workflowGone: 'The workflow no longer exists in n8n – please use “Create as copy”.',

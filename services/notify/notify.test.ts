@@ -361,8 +361,50 @@ test('burst coalescing, silent AI update, alert resolution, instance scoping, re
   assert.deepEqual(dismissedAlerts, [77]);
   assert.equal((await mobile('/alerts/88/dismiss', dev1.token, { method: 'POST' })).status, 403);
 
+  // 5b) Alarm, den der Core nicht mehr als offen führt (z. B. im Web ignoriert): Ignorieren schließt die
+  // Meldung trotzdem, statt mit 404 dauerhaft im Fokus hängen zu bleiben.
+  const staleRes = (await (await ingest({
+    groupKey: 'alert:91',
+    instanceId: 1,
+    instanceName: 'Produktion',
+    workflowId: 11,
+    workflowName: 'Nightly Export',
+    alertId: 91,
+    kind: 'alert_opened',
+    severity: 'critical',
+    title: 'Fehlerquote gestiegen: Nightly Export',
+    body: '30 % Fehlerquote',
+  })).json()) as { seq: number };
+  dismissedAlerts.length = 0;
+  assert.equal((await mobile('/alerts/91/dismiss', dev1.token, { method: 'POST' })).status, 200);
+  assert.deepEqual(dismissedAlerts, [], 'core is not asked to dismiss an alert it no longer has open');
+  const afterStaleDismiss = (await (await mobile('/messages?instance=1', dev1.token)).json()) as { items: NotifyMessage[] };
+  assert.equal(afterStaleDismiss.items.find((m) => m.seq === staleRes.seq)?.resolvedBySeq, -1);
+  assert.equal((await mobile('/alerts/999/dismiss', dev1.token, { method: 'POST' })).status, 404);
+
+  // 5c) Bootstrap gleicht ab: offene Alarm-Meldungen ohne offenen Alarm im Core werden geschlossen
+  const orphanRes = (await (await ingest({
+    groupKey: 'alert:92',
+    instanceId: 1,
+    instanceName: 'Produktion',
+    workflowId: 12,
+    workflowName: 'CRM Sync',
+    alertId: 92,
+    kind: 'alert_opened',
+    severity: 'critical',
+    title: 'Fehlerquote gestiegen: CRM Sync',
+    body: '50 % Fehlerquote',
+  })).json()) as { seq: number };
+  const latestBefore = (await (await mobile('/bootstrap', dev1.token)).json()) as NotifyBootstrap;
+  const afterBoot = (await (await mobile(`/messages?after=${orphanRes.seq}`, dev1.token)).json()) as { items: NotifyMessage[] };
+  const orphan = afterBoot.items.find((m) => m.seq === orphanRes.seq);
+  assert.equal(orphan?.resolvedBySeq, -1, 'closed alert is delivered again via updated_seq');
+  assert.ok(latestBefore.latestSeq >= (orphan?.updatedSeq ?? Infinity));
+  const stillOpen = (await (await mobile('/messages?instance=1', dev1.token)).json()) as { items: NotifyMessage[] };
+  assert.equal(stillOpen.items.find((m) => m.seq === openedRes.seq)?.resolvedBySeq, resolvedRes.seq);
+
   // 6) Read-State aktualisiert unreadCount auf 0 + gezieltes Als-Ungelesen-Markieren (einzeln & Kanal)
-  assert.equal((await mobile('/read', dev1.token, { method: 'POST', body: JSON.stringify({ instanceId: 1, readSeq: resolvedRes.seq }) })).status, 200);
+  assert.equal((await mobile('/read', dev1.token, { method: 'POST', body: JSON.stringify({ instanceId: 1, readSeq: orphanRes.seq }) })).status, 200);
   const bootAfterRead = (await (await mobile('/bootstrap', dev1.token)).json()) as NotifyBootstrap;
   assert.equal(bootAfterRead.channels[0]!.unreadCount, 0);
 

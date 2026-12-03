@@ -14,13 +14,22 @@ import de.flown8tive.flowvault.notify.model.RuleDto
 import de.flown8tive.flowvault.notify.notify.NotificationHelper
 import de.flown8tive.flowvault.notify.service.RealtimeSyncService
 import de.flown8tive.flowvault.notify.widget.FlowVaultWidgetUpdater
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ConnectionState {
     OFFLINE,
@@ -56,7 +65,11 @@ class NotifyRepository(
     val unreadMessagesFlow: Flow<List<MessageEntity>> = dao.observeAllUnreadMessages()
 
     fun messagesForInstance(instanceId: Int): Flow<List<MessageEntity>> = dao.observeMessagesForInstance(instanceId)
-    fun searchMessages(query: String): Flow<List<MessageEntity>> = dao.searchMessages("%$query%")
+    fun searchMessages(query: String): Flow<List<MessageEntity>> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return dao.searchMessages("%$clean%")
+    }
 
     fun setConnectionState(state: ConnectionState) {
         val changed = _connectionState.value != state
@@ -364,10 +377,55 @@ class NotifyRepository(
         api.upsertRule(url, token, RuleDto(scopeType = "workflow", scopeId = workflowId, mutedUntil = until))
     }
 
+    /** Überlebt Bildschirmwechsel, damit eine vorgemerkte Alarm-Ignorierung auch ohne offenen Chat greift. */
+    private val deferredScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pendingDismissJobs = ConcurrentHashMap<Int, Job>()
+    private val _pendingAlertDismissals = MutableStateFlow<Set<Int>>(emptySet())
+    val pendingAlertDismissals: StateFlow<Set<Int>> = _pendingAlertDismissals.asStateFlow()
+
+    /**
+     * Merkt das Ignorieren eines Alarms vor und schickt es erst nach [delayMs] an den Server.
+     * Bis dahin lässt es sich mit [cancelAlertDismiss] zurücknehmen (der Server kennt kein „Wieder öffnen“).
+     */
+    fun scheduleAlertDismiss(alertId: Int, delayMs: Long, onError: (Throwable) -> Unit) {
+        _pendingAlertDismissals.update { it + alertId }
+        val job = deferredScope.launch(start = CoroutineStart.LAZY) {
+            delay(delayMs)
+            val self = coroutineContext[Job] ?: return@launch
+            // Ab hier ist kein Rückgängig mehr möglich: erst austragen, dann unabbrechbar senden.
+            if (!pendingDismissJobs.remove(alertId, self)) return@launch
+            withContext(NonCancellable) {
+                try {
+                    dismissAlert(alertId)
+                } catch (e: Exception) {
+                    onError(e)
+                } finally {
+                    _pendingAlertDismissals.update { it - alertId }
+                }
+            }
+        }
+        pendingDismissJobs.put(alertId, job)?.cancel()
+        job.start()
+    }
+
+    /** Nimmt eine noch nicht gesendete Alarm-Ignorierung zurück. Liefert `false`, wenn sie schon gesendet wurde. */
+    fun cancelAlertDismiss(alertId: Int): Boolean {
+        val job = pendingDismissJobs.remove(alertId) ?: return false
+        job.cancel()
+        _pendingAlertDismissals.update { it - alertId }
+        return true
+    }
+
     suspend fun dismissAlert(alertId: Int) {
         val url = prefs.serverUrl ?: return
         val token = prefs.deviceToken ?: return
-        api.dismissAlert(url, token, alertId)
+        try {
+            api.dismissAlert(url, token, alertId)
+        } catch (e: ApiException) {
+            // 404: Der Alarm ist im Core schon geschlossen (ältere Server). Lokal trotzdem schließen,
+            // sonst bleibt die Meldung dauerhaft im Fokus hängen.
+            if (e.status != 404) throw e
+        }
         dao.markAlertResolved(alertId, -1L)
         syncFull(notifyNew = false)
     }

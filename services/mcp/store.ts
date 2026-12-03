@@ -17,6 +17,8 @@ export interface Scope {
   tokenId: number;
   name: string;
   instances: number[] | null;
+  /** Darf den Changelog lesen und das Warum an Versionen schreiben (Standard: nein) */
+  notes: boolean;
 }
 
 interface TokenRow {
@@ -24,6 +26,7 @@ interface TokenRow {
   name: string;
   hint: string;
   instances: string | null;
+  notes: number;
   created_at: number;
   last_used_at: number | null;
 }
@@ -36,6 +39,7 @@ function toToken(r: TokenRow): McpToken {
     name: r.name,
     hint: r.hint,
     instances: r.instances ? (JSON.parse(r.instances) as number[]) : null,
+    notes: !!r.notes,
     createdAt: r.created_at,
     lastUsedAt: r.last_used_at,
   };
@@ -65,6 +69,9 @@ export function createStore(db: DatabaseSync) {
       last_used_at INTEGER
     );
   `);
+  // Berechtigung „Änderungsnotizen“ nachrüsten – bestehende Tokens bleiben nur lesend
+  const cols = db.prepare('PRAGMA table_info(tokens)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'notes')) db.exec('ALTER TABLE tokens ADD COLUMN notes INTEGER NOT NULL DEFAULT 0');
 
   const list = () => (db.prepare('SELECT * FROM tokens ORDER BY id').all() as unknown as TokenRow[]).map(toToken);
 
@@ -85,7 +92,7 @@ export function createStore(db: DatabaseSync) {
       return { enabled: this.enabled(), tokens: list() };
     },
 
-    create(input: { name?: unknown; instances?: unknown }, now = Date.now()): McpCreatedToken {
+    create(input: { name?: unknown; instances?: unknown; notes?: unknown }, now = Date.now()): McpCreatedToken {
       const name = String(input.name ?? '').replace(/\s+/g, ' ').trim();
       if (!name) throw new HttpError(400, 'errors.mcp.nameMissing');
       if (name.length > 60) throw new HttpError(400, 'errors.mcp.nameTooLong');
@@ -95,8 +102,8 @@ export function createStore(db: DatabaseSync) {
       const token = TOKEN_PREFIX + crypto.randomBytes(32).toString('base64url');
       const hint = `${token.slice(0, TOKEN_PREFIX.length + 4)}…`;
       const r = db
-        .prepare('INSERT INTO tokens (name, hash, hint, instances, created_at) VALUES (?,?,?,?,?)')
-        .run(name, sha256(token), hint, instances ? JSON.stringify(instances) : null, now);
+        .prepare('INSERT INTO tokens (name, hash, hint, instances, notes, created_at) VALUES (?,?,?,?,?,?)')
+        .run(name, sha256(token), hint, instances ? JSON.stringify(instances) : null, input.notes === true ? 1 : 0, now);
       const row = db.prepare('SELECT * FROM tokens WHERE id = ?').get(Number(r.lastInsertRowid)) as unknown as TokenRow;
       return { token, info: toToken(row) };
     },
@@ -116,7 +123,7 @@ export function createStore(db: DatabaseSync) {
         db.prepare('UPDATE tokens SET last_used_at = ? WHERE id = ?').run(now, row.id);
       }
       const t = toToken(row);
-      return { tokenId: t.id, name: t.name, instances: t.instances };
+      return { tokenId: t.id, name: t.name, instances: t.instances, notes: t.notes };
     },
   };
 }

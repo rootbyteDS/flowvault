@@ -97,6 +97,40 @@ core.get('/internal/health/executions/summary', (_req, res) => res.json(health.s
 core.get('/internal/health/executions/failures', (_req, res) => res.json(health.failures));
 core.get('/internal/health/workflows/:id', (_req, res) => res.json(health.workflow));
 
+// Änderungsnotizen
+const customersCore = [
+  { id: 1, name: 'Prozess Fabrik', slug: 'pf', tag: 'kunde:pf', instances: [1], createdAt: NOW },
+  { id: 2, name: 'Other', slug: 'other', tag: 'kunde:other', instances: [3], createdAt: NOW },
+];
+const changeSummary = { added: ['Remove token=CAN10abc'], removed: [], modified: ['HubSpot'], renamed: [], moved: [], connectionsAdded: 1,
+  connectionsRemoved: 0, settingsChanged: false, tagsChanged: false, pinDataChanged: false, nodeCount: 4 };
+const changelogQueries: Record<string, unknown>[] = [];
+const annotateBodies: Record<string, unknown>[] = [];
+core.get('/internal/customers', (_req, res) => res.json(customersCore));
+core.get('/internal/changelog', (req, res) => {
+  changelogQueries.push({ ...req.query });
+  if (req.query.customer === 'missing') return void res.status(404).json({ error: 'Customer not found' });
+  res.json({
+    generatedAt: new Date(NOW).toISOString(),
+    truncated: false,
+    entries: [
+      { versionId: 101, versionNumber: 4, at: new Date(NOW).toISOString(), instanceId: 1, instanceName: 'Prod', workflowId: 10, n8nWorkflowId: 'wfA',
+        workflowName: 'Sync api_key=CAN4xyz', workflowDeleted: false, tags: ['kunde:pf'],
+        message: 'Dedupe leads\n\nKey was password=CAN11secret, see canary.person@example.com', messageSource: 'agent:Codex', messageAt: null,
+        summary: changeSummary, aiTitle: null, aiDetails: [] },
+      { versionId: 100, versionNumber: 3, at: new Date(NOW - HOUR).toISOString(), instanceId: 1, instanceName: 'Prod', workflowId: 10, n8nWorkflowId: 'wfA',
+        workflowName: 'Sync', workflowDeleted: false, tags: ['kunde:pf'], message: null, messageSource: null, messageAt: null,
+        summary: changeSummary, aiTitle: 'AI token: CAN12xyz', aiDetails: ['detail'] },
+    ],
+  });
+});
+core.post('/internal/versions/annotate', express.json(), (req, res) => {
+  annotateBodies.push(req.body);
+  if (req.body.n8nWorkflowId === 'unknown') return void res.status(404).json({ error: 'Workflow unknown is not backed up in FlowVault' });
+  res.json({ workflowId: 10, n8nWorkflowId: req.body.n8nWorkflowId, workflowName: 'Sync', versionId: 101, versionNumber: 4, newVersion: true,
+    refreshed: true, refreshError: null, message: req.body.message, summary: changeSummary });
+});
+
 const store = createStore(new DatabaseSync(':memory:'));
 let coreServer: Server;
 let mcpServer: Server;
@@ -294,8 +328,88 @@ test('2025 clients get a stateless answer as an event stream', async () => {
   assert.doesNotMatch(body, CANARY);
 });
 
-test('the service only uses read-only core paths', () => {
-  const allowed = [/^GET \/instances$/, /^GET \/workflows$/, /^GET \/workflows\/\d+\/timeline$/, /^GET \/activity$/, /^GET \/health\/.+$/];
+test('a read-only token gets neither the note tools nor the agent API', async () => {
+  store.setEnabled(true);
+  const { token } = store.create({ name: 'Reader' });
+  const client = await connect(token);
+  const names = (await client.listTools()).tools.map((t) => t.name);
+  assert.ok(!names.includes('annotate_version') && !names.includes('get_changelog') && !names.includes('list_customers'));
+  await client.close();
+  const r = await fetch(url.replace('/mcp', '/v1/agent/changelog'), { headers: { 'X-Internal-Token': SERVICE_TOKEN, authorization: `Bearer ${token}` } });
+  assert.equal(r.status, 403);
+});
+
+test('a token with change notes reads the change log and writes a why', async () => {
+  store.setEnabled(true);
+  const { token, info } = store.create({ name: 'Notes', notes: true, instances: [1, 2] });
+  assert.equal(info.notes, true);
+  const client = await connect(token);
+  const tools = Object.fromEntries((await client.listTools()).tools.map((t) => [t.name, t.annotations?.readOnlyHint]));
+  assert.equal(tools.list_customers, true);
+  assert.equal(tools.get_changelog, true);
+  assert.equal(tools.annotate_version, false);
+
+  const customers = (await call(client, 'list_customers')).structuredContent!.customers as { slug: string; instanceIds: number[] }[];
+  assert.deepEqual(customers.map((c) => [c.slug, c.instanceIds]), [['pf', [1]]], 'customers only on foreign instances are hidden');
+
+  const log = await call(client, 'get_changelog', { customer: 'pf', since: '2026-01-01' });
+  assert.ok(!log.isError, log.content[0]?.text);
+  const json = JSON.stringify(log.structuredContent);
+  assert.doesNotMatch(json, CANARY);
+  const entries = log.structuredContent!.entries as Record<string, unknown>[];
+  assert.deepEqual(Object.keys(entries[0]!), [
+    'versionId', 'versionNumber', 'at', 'instanceId', 'instanceName', 'workflowId', 'n8nWorkflowId', 'workflowName', 'workflowDeleted', 'tags',
+    'why', 'whyOpen', 'whySource', 'what', 'aiTitle', 'aiDetails', 'summary',
+  ]);
+  assert.match(String(entries[0]!.why), /^Dedupe leads\n\nKey was password=\[redacted\]/, 'line breaks stay, secrets go');
+  assert.equal(entries[1]!.whyOpen, true);
+  assert.equal(changelogQueries.at(-1)!.instances, '1,2', 'token scope is passed to the core');
+  assert.equal((await call(client, 'get_changelog', { customer: 'missing' })).content[0]!.text, 'Unknown customer missing');
+
+  const ok = await call(client, 'annotate_version', { instanceId: 1, n8nWorkflowId: 'wfA', message: 'Dedupe leads\n\nForm fires twice' });
+  assert.ok(!ok.isError, ok.content[0]?.text);
+  assert.equal(ok.structuredContent!.versionNumber, 4);
+  assert.deepEqual(annotateBodies.at(-1), {
+    instanceId: 1, n8nWorkflowId: 'wfA', message: 'Dedupe leads\n\nForm fires twice', source: 'agent:Notes', allowedInstances: [1, 2],
+  });
+  assert.equal((await call(client, 'annotate_version', { instanceId: 3, n8nWorkflowId: 'wfA', message: 'x' })).content[0]!.text, 'Unknown instance 3');
+  assert.match((await call(client, 'annotate_version', { instanceId: 1, n8nWorkflowId: 'unknown', message: 'x' })).content[0]!.text, /not backed up/);
+  await client.close();
+
+  // Dieselben Funktionen als HTTP-API
+  const agent = (p: string, init: RequestInit = {}) =>
+    fetch(url.replace('/mcp', `/v1/agent${p}`), {
+      ...init,
+      headers: { 'X-Internal-Token': SERVICE_TOKEN, authorization: `Bearer ${token}`, 'content-type': 'application/json', ...init.headers },
+    });
+  const rest = (await (await agent('/changelog?customer=pf&open=true&limit=5')).json()) as { entries: unknown[] };
+  assert.equal(rest.entries.length, 2);
+  assert.equal(changelogQueries.at(-1)!.open, 'true');
+  const md = await agent('/changelog?customer=pf&format=md&title=Changelog');
+  assert.match(md.headers.get('content-type') ?? '', /text\/markdown/);
+  const mdText = await md.text();
+  assert.match(mdText, /^# Changelog\n/);
+  assert.match(mdText, /Warum: offen/);
+  assert.doesNotMatch(mdText, CANARY);
+  const posted = await agent('/annotate', { method: 'POST', body: JSON.stringify({ instanceId: 2, n8nWorkflowId: 'wfB', message: 'Why' }) });
+  assert.equal(posted.status, 200);
+  assert.equal(annotateBodies.at(-1)!.source, 'agent:Notes');
+  assert.equal((await agent('/annotate', { method: 'POST', body: JSON.stringify({ instanceId: 1 }) })).status, 400);
+  assert.equal((await agent('/customers')).status, 200);
+  const inst = (await (await agent('/instances')).json()) as { instances: { instanceId: number }[] };
+  assert.deepEqual(inst.instances.map((i) => i.instanceId), [1, 2], 'only the token\'s instances');
+  await agent('/changelog?tag=kunde%3Apf&instanceId=1');
+  assert.equal(changelogQueries.at(-1)!.tag, 'kunde:pf');
+  assert.equal(changelogQueries.at(-1)!.instance, '1');
+  assert.equal((await fetch(url.replace('/mcp', '/v1/agent/customers'), { headers: { 'X-Internal-Token': SERVICE_TOKEN } })).status, 401);
+});
+
+test('the service only uses read-only core paths, plus annotate for tokens with change notes', () => {
+  const allowed = [
+    /^GET \/instances$/, /^GET \/workflows$/, /^GET \/workflows\/\d+\/timeline$/, /^GET \/activity$/, /^GET \/health\/.+$/,
+    /^GET \/customers$/, /^GET \/changelog$/, /^POST \/versions\/annotate$/,
+  ];
   assert.ok(coreCalls.length > 0);
   for (const c of coreCalls) assert.ok(allowed.some((re) => re.test(c)), c);
+  assert.ok(annotateBodies.every((b) => b.source === 'agent:Notes'), 'only the token with change notes wrote');
 });

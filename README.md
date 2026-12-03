@@ -21,6 +21,8 @@ Verbinde beliebig viele n8n-Instanzen. FlowVault sichert automatisch alle Workfl
 - **Archivierte Workflows** werden standardmäßig übersprungen. Pro Instanz einschaltbar unter *Instanz bearbeiten → Archivierte Workflows sichern*. Schon gesicherte Historie bleibt erhalten (Workflows → „Archiviert“).
 - **Welche Änderung hat es kaputt gemacht?** FlowVault holt die Ausführungen aus n8n und legt sie über die Versionshistorie: Fehlerquote pro Version („seit v14 schlagen 38 % fehl, vorher 0 %“), im Diff-Canvas rot markiert, welcher Node seit der Änderung scheitert, und bei einem Anstieg eine Warnung mit Rollback-Vorschlag. Rollback per Klick. Läuft als eigener Prozess innerhalb von FlowVault, siehe [Health-Dienst](#health-dienst-fehlerquote-pro-version)
 - **KI-Agents fragen nach (MCP)**: Claude, ChatGPT oder Cursor fragen nur lesend, wie es den Instanzen geht und welche Läufe gescheitert sind. Ohne Workflow-Inhalte, Schlüssel in Meldungen geschwärzt, standardmäßig aus. Siehe [KI-Agents (MCP)](#ki-agents-mcp)
+- **Warum dokumentieren**: Versionsnachrichten im Git-Stil (Titel plus Begründung, bis 10.000 Zeichen). KI-Agents mit Berechtigung schreiben das Warum direkt nach einer Änderung, siehe [Änderungsnotizen](#änderungsnotizen-das-warum-dokumentieren)
+- **Kunden & Changelog**: Workflows über einen n8n-Tag einem Kunden zuordnen, danach filtern und pro Kunde den Changelog als Markdown herunterladen
 - **Download** jeder Version als n8n-importierbares JSON
 - **Anpassbares Dashboard**: Kennzahlen, Änderungsverlauf, letzte Änderungen, Instanzübersicht und Health-Warnungen einzeln ein- und ausblenden ([Details](docs/DASHBOARD.md))
 - Aktivitäts-Feed und Heatmap, Sync-Protokoll pro Instanz
@@ -220,11 +222,42 @@ Alle Schwellenwerte stehen unter **Einstellungen → Fehlerquote pro Version**.
 | `get_recent_changes` | Angelegte, geänderte, gelöschte und wiederhergestellte Workflows, Sync-Fehler |
 | `list_workflows` | Gesicherte Workflows mit Status, Anzahl Nodes und Versionen |
 
-- **Nur lesend**: Agents können nichts synchronisieren, wiederherstellen oder ändern. Der MCP-Dienst ruft nie selbst bei n8n ab, sondern liest, was FlowVault bereits gespeichert hat. Die Daten sind so aktuell wie der letzte Abruf (Standard alle 5 Minuten); jede Antwort nennt den Stand.
+- **Nur lesend**: Agents können nichts synchronisieren, wiederherstellen oder ändern (einzige Ausnahme: Tokens mit [Änderungsnotizen](#änderungsnotizen-das-warum-dokumentieren) schreiben Versionsnachrichten). Der MCP-Dienst ruft nie selbst bei n8n ab, sondern liest, was FlowVault bereits gespeichert hat. Die Daten sind so aktuell wie der letzte Abruf (Standard alle 5 Minuten); jede Antwort nennt den Stand.
 - **Keine Workflow-Inhalte**: Kein JSON, keine Node-Parameter, kein Diff, keine KI-Texte. Von Hand in Nodes eingetragene Schlüssel erreichen den Agent daher nicht über den Workflow.
 - **Schwärzung in Meldungen**: Fehlermeldungen und Namen werden vor der Ausgabe an den Agent geschwärzt: Schlüssel und Tokens (benannte Werte wie `API key: …`, typische Key-Formate, Query-Parameter in URLs, Zugangsdaten in URLs) und E-Mail-Adressen (`j***@example.com`). In FlowVault selbst siehst du weiter die vollständigen Meldungen. Die Schwärzung arbeitet mit Mustern; ein kurzer Schlüssel ohne erkennbares Format mitten im Freitext kann durchrutschen.
 - **Tokens**: Gespeichert wird nur ein SHA-256-Fingerabdruck in `data/mcp.db`. Pro Agent ein Token, einzeln widerrufbar, mit Anzeige „zuletzt benutzt“. Nach 10 falschen Tokens von einer Adresse bremst FlowVault diese Adresse (wie die Login-Sperre).
 - **Eigener Prozess**: Der MCP-Dienst läuft wie der Health-Dienst als Kindprozess auf `127.0.0.1` und ist nur über `/mcp` des Cores erreichbar. Er bekommt keinen `APP_SECRET` und ein eigenes Token, das der Core nur für lesende Aufrufe annimmt. Er läuft im selben Container unter demselben Benutzer; das trennt Schnittstellen, nicht das Dateisystem.
+
+### Änderungsnotizen: das Warum dokumentieren
+
+Ein Token mit der Berechtigung **Änderungsnotizen** (beim Anlegen einschaltbar, standardmäßig aus) darf zusätzlich den Changelog lesen und begründen, **warum** ein Workflow geändert wurde. Das ist der einzige schreibende Zugriff für Agents.
+
+| Tool | Wofür |
+|------|-------|
+| `annotate_version` | Nach einer Änderung in n8n aufrufen: FlowVault sichert genau diesen Workflow sofort und schreibt die Begründung als Versionsnachricht an die neue Version. Mit `versionNumber` lässt sich eine ältere Version nachträglich begründen. |
+| `get_changelog` | Pro Version das Was (von FlowVault erkannt) und das Warum (Versionsnachricht). `whyOpen` markiert Änderungen, die noch niemand begründet hat. Filter: Kunde, n8n-Tag, Instanz, Workflow, Zeitraum. |
+| `list_customers` | Kunden und ihr n8n-Tag (siehe [Kunden und Changelog](#kunden-und-changelog)). |
+
+- **Nichts wird überschrieben**: Hat eine Version schon eine Nachricht, hängt FlowVault den Agent-Text unter einer Trennlinie an. Die Oberfläche zeigt, wer die Nachricht geschrieben hat (von Hand oder Agent mit Tokenname).
+- **Instanz-Beschränkung gilt weiter**: Ein Token schreibt und liest nur auf seinen Instanzen.
+- **Ohne MCP-Client**: Dieselben Funktionen gibt es als HTTP-API mit demselben Token, etwa für Skripte:
+
+```bash
+curl -H "Authorization: Bearer fv_mcp_…" "https://flowvault.example.com/agent/v1/changelog?customer=prozess-fabrik&format=md"
+curl -H "Authorization: Bearer fv_mcp_…" "https://flowvault.example.com/agent/v1/changelog?instanceId=1&tag=kunde:prozess-fabrik"
+curl -H "Authorization: Bearer fv_mcp_…" -H "Content-Type: application/json" \
+  -d '{"instanceId":1,"n8nWorkflowId":"AbC123","message":"Dublettenprüfung ergänzt\n\nDas Formular feuert doppelt."}' \
+  https://flowvault.example.com/agent/v1/annotate
+```
+
+## Kunden und Changelog
+
+Liegen Workflows mehrerer Kunden auf einer Instanz, ordnet ein **n8n-Tag** sie einem Kunden zu, z. B. `kunde:prozess-fabrik`. Kunden legst du unter **Einstellungen → Kunden & Changelog** an, optional beschränkt auf bestimmte Instanzen. Danach:
+
+- filtert die Workflow-Liste nach Kunde,
+- lädt **Changelog (Markdown)** pro Kunde eine Datei mit allen Versionen herunter: Was sich geändert hat, warum (Versionsnachricht) und wer es begründet hat. Fehlt die Begründung, steht dort „Warum: offen“.
+
+**Versionsnachrichten** sind bis zu 10.000 Zeichen lang und folgen der Git-Konvention: Die erste Zeile ist der Titel und erscheint in Listen, darunter steht das Warum.
 
 ## KI-Änderungstexte (optional)
 

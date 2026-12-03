@@ -3,9 +3,12 @@ package de.flown8tive.flowvault.notify
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -18,7 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
@@ -27,8 +30,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,7 +43,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -79,7 +86,7 @@ private val HUB_TABS = listOf(
     HubTab("channels", "Instanzen", Icons.Default.Dns),
     HubTab("focus", "Fokus", Icons.Default.Inbox),
     HubTab("search", "Suche", Icons.Default.Search),
-    HubTab("settings", "Schutz", Icons.Default.Shield),
+    HubTab("settings", "Einstellungen", Icons.Default.Tune),
 )
 
 class MainActivity : FragmentActivity() {
@@ -92,15 +99,18 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+        )
         handleIntent(intent)
-        requestNotificationPermissionIfNeeded()
 
         setContent {
             FlowVaultTheme {
                 val lifecycleOwner = LocalLifecycleOwner.current
                 val isPaired by vm.isPaired.collectAsState()
                 val busy by vm.busy.collectAsState()
-                val banner by vm.bannerMessage.collectAsState()
+                val banner by vm.banner.collectAsState()
                 val channels by vm.channels.collectAsState()
                 val openAlerts by vm.openAlerts.collectAsState()
                 val unreadMessages by vm.unreadMessages.collectAsState()
@@ -118,6 +128,13 @@ class MainActivity : FragmentActivity() {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
+                // Benachrichtigungs-Freigabe erst nach Kopplung anfragen (kein kalter Dialog vor dem Onboarding)
+                LaunchedEffect(isPaired) {
+                    if (isPaired) {
+                        requestNotificationPermissionIfNeeded()
+                    }
+                }
+
                 val snackbar = remember { SnackbarHostState() }
                 val nav = rememberNavController()
                 val backStackEntry by nav.currentBackStackEntryAsState()
@@ -125,16 +142,21 @@ class MainActivity : FragmentActivity() {
                 val showBottomHub = isPaired && HUB_TABS.any { it.route == currentRoute }
 
                 val totalUnread = remember(channels) { channels.sumOf { it.unreadCount } }
-                val focusBadgeCount = remember(openAlerts, unreadMessages, totalUnread) {
-                    val distinctSeqs = (openAlerts.map { it.seq } + unreadMessages.map { it.seq }).toSet().size
-                    maxOf(distinctSeqs, totalUnread)
-                }
+                // Eindeutiges Handlungs-Badge ausschließlich auf „Fokus“ (kein doppelter roter Zähler auf Instanzen)
+                val focusBadgeCount = remember(unreadMessages, totalUnread) { maxOf(unreadMessages.size, totalUnread) }
+                val focusHasAlert = remember(openAlerts) { openAlerts.isNotEmpty() }
 
-                LaunchedEffect(banner) {
-                    banner?.let {
-                        snackbar.showSnackbar(it)
-                        vm.clearBanner()
-                    }
+                LaunchedEffect(banner, isPaired) {
+                    val current = banner ?: return@LaunchedEffect
+                    // Im Pairing-Screen wird der Fehler bereits inline angezeigt – keine doppelte Snackbar.
+                    if (!isPaired && current.actionLabel == null) return@LaunchedEffect
+                    val result = snackbar.showSnackbar(
+                        message = current.text,
+                        actionLabel = current.actionLabel,
+                        duration = if (current.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
+                    )
+                    vm.clearBanner()
+                    if (result == SnackbarResult.ActionPerformed) current.onAction?.invoke()
                 }
 
                 // Direktsprung aus Benachrichtigung oder Startbildschirm-Widget
@@ -143,7 +165,7 @@ class MainActivity : FragmentActivity() {
                     if (isPaired && targetInst != null && targetInst > 0) {
                         val name = channels.firstOrNull { it.instanceId == targetInst }?.name ?: "Instanz #$targetInst"
                         pendingInstanceId.value = null
-                        nav.navigate("chat/$targetInst/${URLEncoder.encode(name, "UTF-8")}") {
+                        nav.navigate("chat/$targetInst/${URLEncoder.encode(name, "UTF-8")}?focusSeq=-1") {
                             launchSingleTop = true
                         }
                     }
@@ -161,9 +183,20 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                val snackbarBottomOffset = if (currentRoute in setOf("channels", "focus", "search") || currentRoute?.startsWith("chat/") == true) {
+                    58.dp
+                } else {
+                    4.dp
+                }
+
                 Scaffold(
                     containerColor = FvColors.Bg,
-                    snackbarHost = { SnackbarHost(snackbar) },
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbar,
+                            modifier = Modifier.padding(bottom = snackbarBottomOffset),
+                        )
+                    },
                     bottomBar = {
                         if (showBottomHub) {
                             Column(Modifier.fillMaxWidth().background(FvColors.Sidebar)) {
@@ -186,17 +219,13 @@ class MainActivity : FragmentActivity() {
                                                 BadgedBox(
                                                     badge = {
                                                         when (tab.route) {
-                                                            "channels" -> if (openAlerts.isNotEmpty()) {
-                                                                Badge(containerColor = FvColors.Del, contentColor = FvColors.Text) {
-                                                                    Text("${openAlerts.size}")
-                                                                }
-                                                            }
-                                                            "focus" -> if (focusBadgeCount > 0) {
+                                                            "focus" -> if (focusBadgeCount > 0 || focusHasAlert) {
+                                                                val count = maxOf(focusBadgeCount, openAlerts.size)
                                                                 Badge(
-                                                                    containerColor = if (openAlerts.isNotEmpty()) FvColors.Del else FvColors.Accent,
-                                                                    contentColor = FvColors.Text,
+                                                                    containerColor = if (focusHasAlert) FvColors.Del else FvColors.AccentStrong,
+                                                                    contentColor = Color.White,
                                                                 ) {
-                                                                    Text(if (focusBadgeCount > 99) "99+" else "$focusBadgeCount")
+                                                                    Text(if (count > 99) "99+" else "$count")
                                                                 }
                                                             }
                                                             "settings" -> if (!permStatus.allOptimal) {
@@ -214,6 +243,7 @@ class MainActivity : FragmentActivity() {
                                                 Text(
                                                     tab.label,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
                                                 )
                                             },
                                             colors = NavigationBarItemDefaults.colors(
@@ -235,7 +265,7 @@ class MainActivity : FragmentActivity() {
                             PairingScreen(
                                 initialTarget = pendingPair.value,
                                 busy = busy,
-                                error = banner,
+                                error = banner?.text,
                                 onPair = { url, code, name ->
                                     pendingPair.value = null
                                     vm.pair(url, code, name)
@@ -247,7 +277,7 @@ class MainActivity : FragmentActivity() {
                                     ChannelsScreen(
                                         vm = vm,
                                         onOpenChannel = { id, name ->
-                                            nav.navigate("chat/$id/${URLEncoder.encode(name, "UTF-8")}")
+                                            nav.navigate("chat/$id/${URLEncoder.encode(name, "UTF-8")}?focusSeq=-1")
                                         },
                                         onOpenFocus = {
                                             nav.navigate("focus") {
@@ -261,16 +291,16 @@ class MainActivity : FragmentActivity() {
                                 composable("focus") {
                                     FocusScreen(
                                         vm = vm,
-                                        onOpenChannel = { id, name ->
-                                            nav.navigate("chat/$id/${URLEncoder.encode(name, "UTF-8")}")
+                                        onOpenMessageInChannel = { id, name, seq ->
+                                            nav.navigate("chat/$id/${URLEncoder.encode(name, "UTF-8")}?focusSeq=$seq")
                                         },
                                     )
                                 }
                                 composable("search") {
                                     SearchScreen(
                                         vm = vm,
-                                        onOpenChannel = { id, name ->
-                                            nav.navigate("chat/$id/${URLEncoder.encode(name, "UTF-8")}")
+                                        onOpenMessageInChannel = { id, name, seq ->
+                                            nav.navigate("chat/$id/${URLEncoder.encode(name, "UTF-8")}?focusSeq=$seq")
                                         },
                                     )
                                 }
@@ -278,15 +308,26 @@ class MainActivity : FragmentActivity() {
                                     SettingsScreen(vm = vm)
                                 }
                                 composable(
-                                    route = "chat/{instanceId}/{name}",
+                                    route = "chat/{instanceId}/{name}?focusSeq={focusSeq}",
                                     arguments = listOf(
                                         navArgument("instanceId") { type = NavType.IntType },
                                         navArgument("name") { type = NavType.StringType },
+                                        navArgument("focusSeq") {
+                                            type = NavType.LongType
+                                            defaultValue = -1L
+                                        },
                                     ),
                                 ) { entry ->
                                     val id = entry.arguments?.getInt("instanceId") ?: 0
                                     val name = URLDecoder.decode(entry.arguments?.getString("name") ?: "Instanz", "UTF-8")
-                                    ChatScreen(vm = vm, instanceId = id, title = name, onBack = { nav.popBackStack() })
+                                    val rawSeq = entry.arguments?.getLong("focusSeq") ?: -1L
+                                    ChatScreen(
+                                        vm = vm,
+                                        instanceId = id,
+                                        title = name,
+                                        focusSeq = rawSeq.takeIf { it > 0L },
+                                        onBack = { nav.popBackStack() },
+                                    )
                                 }
                             }
                         }

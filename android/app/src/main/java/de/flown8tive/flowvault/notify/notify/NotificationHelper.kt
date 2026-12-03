@@ -138,7 +138,7 @@ class NotificationHelper(
             )
             .setPublicVersion(publicFallback)
 
-        // Direktaktionen: Als gelesen, 1h stumm, ggf. Warnung ausblenden
+        // Direktaktionen: Als gelesen, 1h stumm, ggf. Alarm ignorieren
         builder.addAction(
             0,
             "Als gelesen",
@@ -152,7 +152,7 @@ class NotificationHelper(
         if ((msg.kind == "alert_opened" || msg.kind == "alert_escalated") && msg.alertId != null) {
             builder.addAction(
                 0,
-                "Ausblenden",
+                "Alarm ignorieren",
                 actionIntent(NotificationActionReceiver.ACTION_DISMISS_ALERT, msg.instance.id, msg.updatedSeq, msg.alertId, notifId * 10 + 3),
             )
         }

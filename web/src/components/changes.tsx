@@ -8,6 +8,7 @@ import type { ChangeSummary } from '../../../shared/diff.ts';
 import type { ActivityItem } from '../api.ts';
 import { cx, describeSummary, timeAgo } from '../util.ts';
 import { message, t, type MessageKey } from '../i18n.tsx';
+import { messageTitle } from '../../../shared/changelog.ts';
 
 /**
  * Erkennungsmerkmal von FlowVault: der Änderungszähler im Git-Stil.
@@ -89,7 +90,7 @@ export function ActivityRow({ a }: { a: ActivityItem }) {
           {a.summary && <ChangeChips s={a.summary} compact />}
         </div>
         <div className={cx('mt-0.5 truncate text-[13px]', k.tone ?? 'text-muted')}>
-          {a.message && <span className="text-text">{message(a.message)} · </span>}
+          {a.message && <span className="text-text">{messageTitle(message(a.message))} · </span>}
           {a.kind === 'sync_error' ? message(a.detail) : title}
         </div>
       </div>

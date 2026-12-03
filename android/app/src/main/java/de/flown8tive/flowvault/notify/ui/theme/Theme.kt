@@ -1,11 +1,12 @@
 package de.flown8tive.flowvault.notify.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-/** FlowVault / flown8tive Night Design System (identisch zu web/src/index.css). */
+/** FlowVault / flown8tive Night Design System (identisch zu web/src/index.css, WCAG-AA-Kontrast optimiert). */
 object FvColors {
     val Sidebar = Color(0xFF11151C)
     val Bg = Color(0xFF151A23)
@@ -17,7 +18,8 @@ object FvColors {
 
     val Text = Color(0xFFEFE9DF)
     val Muted = Color(0xFFA3A8B2)
-    val Dim = Color(0xFF80868F)
+    /** Leicht angehoben gegenüber #80868F für sicheren WCAG-AA-Kontrast auf Panel (#1A1F29). */
+    val Dim = Color(0xFF9299A6)
 
     val Accent = Color(0xFFC2663F)
     val AccentHi = Color(0xFFE39A70)
@@ -47,10 +49,27 @@ private val FlowVaultDarkScheme = darkColorScheme(
     onError = Color.White,
 )
 
+private val BaseTypography = Typography()
+
+/** Tabular-Nums für saubere Zähler, Fehlerquoten, Versionen und Zeitstempel. */
+private val FlowVaultTypography = Typography(
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+    titleLarge = BaseTypography.titleLarge.copy(fontFeatureSettings = "tnum"),
+    titleMedium = BaseTypography.titleMedium.copy(fontFeatureSettings = "tnum"),
+    titleSmall = BaseTypography.titleSmall.copy(fontFeatureSettings = "tnum"),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+    bodySmall = BaseTypography.bodySmall.copy(fontFeatureSettings = "tnum"),
+    labelLarge = BaseTypography.labelLarge.copy(fontFeatureSettings = "tnum"),
+    labelMedium = BaseTypography.labelMedium.copy(fontFeatureSettings = "tnum"),
+    labelSmall = BaseTypography.labelSmall.copy(fontFeatureSettings = "tnum"),
+)
+
 @Composable
 fun FlowVaultTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = FlowVaultDarkScheme,
+        typography = FlowVaultTypography,
         content = content,
     )
 }

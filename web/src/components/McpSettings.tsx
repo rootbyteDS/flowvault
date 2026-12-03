@@ -30,9 +30,11 @@ export function McpSettings() {
   const instances = useApi<Instance[]>('/instances');
   const [name, setName] = useState('');
   const [selected, setSelected] = useState<number[]>([]);
+  const [notes, setNotes] = useState(false);
   const [busy, setBusy] = useState<'toggle' | 'create' | number>();
   const [created, setCreated] = useState<McpCreatedToken>();
   const endpoint = `${window.location.origin}/mcp`;
+  const agentApi = `${window.location.origin}/agent/v1`;
   const instanceName = new Map((instances.data ?? []).map((i) => [i.id, i.name]));
 
   async function toggle(enabled: boolean) {
@@ -51,10 +53,11 @@ export function McpSettings() {
     e.preventDefault();
     setBusy('create');
     try {
-      const r = await api<McpCreatedToken>('/mcp/tokens', { body: { name, instances: selected.length ? selected : null } });
+      const r = await api<McpCreatedToken>('/mcp/tokens', { body: { name, instances: selected.length ? selected : null, notes } });
       setCreated(r);
       setName('');
       setSelected([]);
+      setNotes(false);
       st.reload();
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -127,6 +130,7 @@ export function McpSettings() {
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span className="font-medium">{tok.name}</span>
                         <span className="font-mono text-xs text-dim">{tok.hint}</span>
+                        {tok.notes && <Status tone="add">{t('settings.mcp.notes')}</Status>}
                       </div>
                       <div className="mt-0.5 text-xs text-dim">
                         {scopeLabel(tok.instances)} · {t('settings.mcp.created', { when: timeAgo(tok.createdAt) })} ·{' '}
@@ -165,6 +169,9 @@ export function McpSettings() {
               </Field>
             </div>
             <div className="mt-4">
+              <Switch checked={notes} onChange={setNotes} label={t('settings.mcp.notesEnable')} hint={t('settings.mcp.notesHint')} />
+            </div>
+            <div className="mt-4">
               <Button type="submit" variant="primary" icon={<KeyRound className="size-4" />} loading={busy === 'create'}>
                 {t('settings.mcp.create')}
               </Button>
@@ -195,6 +202,16 @@ export function McpSettings() {
               <pre className="mt-2 overflow-x-auto rounded-lg bg-panel-3 p-3 font-mono text-xs">{configExample(endpoint, created.token)}</pre>
               <p className="mt-1 text-xs text-dim">{t('settings.mcp.configHint')}</p>
             </div>
+            {created.info.notes && (
+              <div>
+                <span className="text-[13px] text-muted">{t('settings.mcp.agentApi')}</span>
+                <div className="mt-2 flex items-center gap-2">
+                  <code className={cx(inputCls, 'flex items-center truncate font-mono text-xs')}>{agentApi}</code>
+                  <CopyButton value={agentApi} />
+                </div>
+                <p className="mt-1 text-xs text-dim">{t('settings.mcp.agentApiHint')}</p>
+              </div>
+            )}
           </div>
         )}
       </Modal>

@@ -137,6 +137,7 @@ export const workflows = {
   subtitle: 'Gesicherte Workflows aller Instanzen',
   search: 'Name, Tag oder ID',
   allInstances: 'Alle Instanzen',
+  allCustomers: 'Alle Kunden',
   status: {
     present: 'Vorhanden',
     active: 'Aktiv',

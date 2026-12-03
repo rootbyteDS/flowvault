@@ -23,6 +23,8 @@ Connect as many n8n instances as you like. FlowVault backs up all workflows auto
 - **Archived workflows** are skipped by default. Switch them on per instance under *Edit instance → Back up archived workflows*. History that was already saved is kept (Workflows → “Archived”).
 - **Which change broke it?** FlowVault fetches the executions from n8n and lays them over the version history: failure rate per version (“since v14, 38 % fail, before 0 %”), the node that has been failing since the change marked red in the diff canvas, and a warning with a rollback suggestion when the rate rises. Rollback with one click. It runs as its own process inside FlowVault, see [Health service](#health-service-failure-rate-per-version)
 - **AI agents can ask (MCP)**: Claude, ChatGPT or Cursor ask, read-only, how your instances are doing and which runs failed. No workflow content, secrets in messages masked, off by default. See [AI agents (MCP)](#ai-agents-mcp)
+- **Document the why**: Git-style version messages (title plus reason, up to 10,000 characters). AI agents with permission write the why right after a change, see [change notes](#change-notes-documenting-the-why)
+- **Customers & change log**: Assign workflows to a customer through an n8n tag, filter by it and download the change log per customer as Markdown
 - **Download** every version as JSON that n8n can import
 - **Customisable dashboard**: show or hide key figures, change history, recent changes, the instance overview and health warnings individually ([details](docs/DASHBOARD.md), German)
 - Activity feed and heatmap, sync log per instance
@@ -219,11 +221,42 @@ Through the [Model Context Protocol](https://modelcontextprotocol.io), AI assist
 | `get_recent_changes` | Workflows created, changed, deleted or restored, sync errors |
 | `list_workflows` | Backed-up workflows with state, number of nodes and versions |
 
-- **Read-only**: Agents cannot sync, restore or change anything. The MCP service never calls n8n itself; it reads what FlowVault has already stored. The data is as fresh as the last fetch (every 5 minutes by default); every answer states how fresh it is.
+- **Read-only**: Agents cannot sync, restore or change anything (only exception: tokens with [change notes](#change-notes-documenting-the-why) write version messages). The MCP service never calls n8n itself; it reads what FlowVault has already stored. The data is as fresh as the last fetch (every 5 minutes by default); every answer states how fresh it is.
 - **No workflow content**: No JSON, no node parameters, no diff, no AI texts. Keys entered by hand in nodes therefore do not reach the agent through the workflow.
 - **Masking in messages**: Error messages and names are masked before they go to the agent: keys and tokens (named values such as `API key: …`, typical key formats, query parameters in URLs, credentials in URLs) and e-mail addresses (`j***@example.com`). In FlowVault itself you still see the full messages. Masking works with patterns; a short key without a recognisable format in the middle of free text can slip through.
 - **Tokens**: Only a SHA-256 fingerprint is stored in `data/mcp.db`. One token per agent, revocable individually, with “last used”. After 10 wrong tokens from one address, FlowVault slows that address down (like the login lock).
 - **Separate process**: Like the health service, the MCP service runs as a child process on `127.0.0.1` and is only reachable through the core’s `/mcp`. It gets no `APP_SECRET` and its own token, which the core accepts for read-only calls only. It runs in the same container under the same user; this separates interfaces, not the file system.
+
+
+### Change notes: documenting the why
+
+A token with the **change notes** permission (can be switched on when creating it, off by default) may also read the change log and explain **why** a workflow was changed. This is the only write access for agents.
+
+| Tool | What for |
+|------|----------|
+| `annotate_version` | Call it after a change in n8n: FlowVault backs up exactly that workflow right away and writes the reason as the version message of the new version. With `versionNumber`, an older version can be explained later. |
+| `get_changelog` | Per version the what (detected by FlowVault) and the why (version message). `whyOpen` marks changes nobody has explained yet. Filters: customer, n8n tag, instance, workflow, time. |
+| `list_customers` | Customers and their n8n tag (see [Customers and change log](#customers-and-change-log)). |
+
+- **Nothing is overwritten**: If a version already has a message, FlowVault appends the agent's text below a separator line. The interface shows who wrote the message (by hand, or an agent with its token name).
+- **Instance limits still apply**: A token reads and writes only on its instances.
+- **Without an MCP client**: The same functions exist as an HTTP API with the same token, e.g. for scripts:
+
+```bash
+curl -H "Authorization: Bearer fv_mcp_…" "https://flowvault.example.com/agent/v1/changelog?customer=acme&format=md&lang=en"
+curl -H "Authorization: Bearer fv_mcp_…" -H "Content-Type: application/json" \
+  -d '{"instanceId":1,"n8nWorkflowId":"AbC123","message":"Added duplicate check\n\nThe form fires twice."}' \
+  https://flowvault.example.com/agent/v1/annotate
+```
+
+## Customers and change log
+
+If one instance holds workflows of several customers, an **n8n tag** assigns them to a customer, e.g. `customer:acme`. Create customers under **Settings → Customers & change log**, optionally limited to certain instances. Then:
+
+- the workflow list filters by customer,
+- **Change log (Markdown)** downloads one file per customer with all versions: what changed, why (version message) and who explained it. Without an explanation it says "Why: open".
+
+**Version messages** can be up to 10,000 characters and follow the Git convention: the first line is the title shown in lists, the why goes below.
 
 ## AI change texts (optional)
 

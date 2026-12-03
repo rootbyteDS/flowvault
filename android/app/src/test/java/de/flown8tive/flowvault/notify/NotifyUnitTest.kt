@@ -18,6 +18,10 @@ import de.flown8tive.flowvault.notify.model.PairingUriParser
 import de.flown8tive.flowvault.notify.model.RollbackHintDto
 import de.flown8tive.flowvault.notify.model.VersionRefDto
 import de.flown8tive.flowvault.notify.model.WorkflowRefDto
+import de.flown8tive.flowvault.notify.ui.formatDayHeader
+import de.flown8tive.flowvault.notify.ui.formatHourMinute
+import de.flown8tive.flowvault.notify.ui.normalizePairingUrl
+import de.flown8tive.flowvault.notify.ui.parseHourMinute
 import de.flown8tive.flowvault.notify.widget.FlowVaultWidgetSnapshot
 import de.flown8tive.flowvault.notify.widget.WidgetTone
 import org.junit.Assert.assertEquals
@@ -267,5 +271,21 @@ class NotifyUnitTest {
         assertNull(wfLinks.executionUrl)
         assertEquals("https://n8n.example.com/workflow/wf_abc", wfLinks.primaryUrl)
         assertEquals("Workflow in n8n", wfLinks.primaryLabel)
+    }
+
+    @Test
+    fun uiHelpersNormalizeUrlsAndFormatQuietTimeAndDayHeaders() {
+        assertEquals("", normalizePairingUrl("   "))
+        assertEquals("https://fv.example.com", normalizePairingUrl("fv.example.com/"))
+        assertEquals("http://192.168.1.5:3000", normalizePairingUrl("http://192.168.1.5:3000/"))
+
+        assertEquals(22 to 30, parseHourMinute("22:30", 22, 0))
+        assertEquals(23 to 59, parseHourMinute("99:99", 22, 0))
+        assertEquals(7 to 0, parseHourMinute("invalid", 7, 0))
+        assertEquals("07:05", formatHourMinute(7, 5))
+
+        val now = 1_764_180_000_000L
+        assertEquals("Heute", formatDayHeader(now - 60_000L, now))
+        assertEquals("Gestern", formatDayHeader(now - 24L * 3_600_000L, now))
     }
 }

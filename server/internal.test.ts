@@ -159,3 +159,47 @@ test('the Notify token can read metadata and dismiss alerts, but cannot access n
   assert.equal((await asNotify('/instances/1/executions')).status, 403);
   assert.equal((await asNotify('/notify/ingest', { method: 'POST', body: '{}' })).status, 403);
 });
+
+test('the MCP token reads customers and the change log and may only write a why', async () => {
+  const { db } = await import('./db.ts');
+  db.prepare(`INSERT INTO customers (name, slug, tag, instances, created_at) VALUES ('Prozess Fabrik', 'pf', 'kunde:pf', '[1]', ?)`).run(Date.now());
+  db.prepare(`UPDATE workflows SET tags = '["kunde:pf"]' WHERE id = 10`).run();
+
+  const customers = (await (await asMcp('/customers')).json()) as { slug: string; tag: string; instances: number[] }[];
+  assert.deepEqual(customers.map((c) => [c.slug, c.tag, c.instances]), [['pf', 'kunde:pf', [1]]]);
+
+  const log = (await (await asMcp('/changelog?customer=pf')).json()) as { entries: { versionNumber: number; messageSource: string | null }[] };
+  assert.deepEqual(log.entries.map((e) => [e.versionNumber, e.messageSource]), [[1, 'manual']]);
+  assert.equal((await asMcp('/changelog?customer=unknown')).status, 404);
+  assert.equal(((await (await asMcp('/changelog?instances=2')).json()) as { entries: unknown[] }).entries.length, 0, 'token scope applies');
+  assert.equal(((await (await asMcp('/changelog?tag=kunde%3Apf')).json()) as { entries: unknown[] }).entries.length, 1);
+  assert.equal(((await (await asMcp('/changelog?tag=kunde%3Aother')).json()) as { entries: unknown[] }).entries.length, 0);
+
+  const annotate = (body: object) => asMcp('/versions/annotate', { method: 'POST', body: JSON.stringify(body) });
+  // Bestimmte Version: kein Abruf bei n8n, vorhandene Nachricht bleibt und wird ergänzt
+  const r1 = await annotate({ instanceId: 1, n8nWorkflowId: 'wfA', versionNumber: 1, message: 'Dedupe\n\nForm fires twice', source: 'agent:Codex' });
+  assert.equal(r1.status, 200);
+  const out1 = (await r1.json()) as { versionNumber: number; refreshed: boolean; message: string };
+  assert.equal(out1.versionNumber, 1);
+  assert.equal(out1.refreshed, false);
+  assert.equal(out1.message, `${SECRET}\n\n---\n\nDedupe\n\nForm fires twice`);
+  const row = db.prepare('SELECT message_source FROM versions WHERE id = 100').get() as { message_source: string | null };
+  assert.equal(row.message_source, 'manual', 'the first author stays visible');
+
+  // Neueste Version: n8n nicht erreichbar → trotzdem beschriftet, mit Hinweis
+  const r2 = await annotate({ instanceId: 1, n8nWorkflowId: 'wfA', message: 'Second why', source: 'agent:Codex' });
+  assert.equal(r2.status, 200);
+  const out2 = (await r2.json()) as { refreshed: boolean; refreshError: string | null };
+  assert.equal(out2.refreshed, false);
+  assert.ok(out2.refreshError);
+
+  assert.equal((await annotate({ instanceId: 1, n8nWorkflowId: 'wfA', message: 'x', source: 'manual' })).status, 400, 'agents only');
+  assert.equal((await annotate({ instanceId: 1, n8nWorkflowId: 'wfA', message: ' ', source: 'agent:A' })).status, 400);
+  assert.equal((await annotate({ instanceId: 1, n8nWorkflowId: 'nope', versionNumber: 1, message: 'x', source: 'agent:A' })).status, 404);
+  assert.equal((await annotate({ instanceId: 1, n8nWorkflowId: 'wfA', message: 'x', source: 'agent:A', allowedInstances: [2] })).status, 403);
+
+  // Sonst bleibt alles gesperrt
+  for (const method of ['PUT', 'DELETE']) assert.equal((await asMcp('/versions/annotate', { method, body: method === 'PUT' ? '{}' : undefined })).status, 403);
+  assert.equal((await asMcp('/changelog', { method: 'POST', body: '{}' })).status, 403);
+  assert.equal((await asMcp('/customers', { method: 'POST', body: '{}' })).status, 403);
+});

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Search, Workflow } from 'lucide-react';
-import { useApi, type Instance, type WorkflowListItem } from '../api.ts';
+import { useApi, type CustomerItem, type Instance, type WorkflowListItem } from '../api.ts';
 import { WorkflowTable } from '../components/WorkflowTable.tsx';
 import { Card, EmptyState, ErrorBox, PageHeader, PageLoader, Segmented, inputCls } from '../components/ui.tsx';
 import { cx } from '../util.ts';
@@ -15,6 +15,7 @@ export function Workflows() {
   const [debounced, setDebounced] = useState(q);
   const status = (params.get('status') as Status) ?? 'present';
   const instance = params.get('instance') ?? '';
+  const customer = params.get('customer') ?? '';
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(q), 200);
@@ -28,9 +29,12 @@ export function Workflows() {
     setParams(p, { replace: true });
   };
 
-  const qs = new URLSearchParams({ status, ...(debounced ? { q: debounced } : {}), ...(instance ? { instance } : {}) });
+  const qs = new URLSearchParams({
+    status, ...(debounced ? { q: debounced } : {}), ...(instance ? { instance } : {}), ...(customer ? { customer } : {}),
+  });
   const { data, error, loading } = useApi<WorkflowListItem[]>(`/workflows?${qs}`);
   const instances = useApi<Instance[]>('/instances');
+  const customers = useApi<CustomerItem[]>('/customers');
 
   return (
     <>
@@ -45,6 +49,12 @@ export function Workflows() {
             <option value="">{t('workflows.allInstances')}</option>
             {instances.data?.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
           </select>
+          {(customers.data?.length ?? 0) > 0 && (
+            <select className={cx(inputCls, 'w-auto')} value={customer} onChange={(e) => update('customer', e.target.value)}>
+              <option value="">{t('workflows.allCustomers')}</option>
+              {customers.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          )}
           <Segmented<Status>
             value={status}
             onChange={(v) => update('status', v === 'present' ? '' : v)}

@@ -4,6 +4,21 @@
  */
 import type { ExecutionHistory, HealthAlert, HealthStatus, WorkflowHealth } from '../../shared/executions.ts';
 import type { FailureList, RunSummary } from '../health/failures.ts';
+import type { Changelog, Customer } from '../../shared/changelog.ts';
+import type { ChangeSummary } from '../../shared/diff.ts';
+
+export interface CoreAnnotateResult {
+  workflowId: number;
+  n8nWorkflowId: string;
+  workflowName: string;
+  versionId: number;
+  versionNumber: number;
+  newVersion: boolean;
+  refreshed: boolean;
+  refreshError: string | null;
+  message: string;
+  summary: ChangeSummary;
+}
 
 export class CoreError extends Error {
   readonly status: number;
@@ -66,13 +81,19 @@ const qs = (q: Record<string, string | number | boolean | undefined>) => {
 
 export function coreClient(baseUrl: string, token: () => string) {
   const base = baseUrl.replace(/\/+$/, '');
-  async function get<T>(path: string): Promise<T> {
+  async function get<T>(path: string, payload?: object): Promise<T> {
     let res: Response;
     try {
       res = await fetch(`${base}/internal${path}`, {
-        headers: { 'X-Internal-Token': token(), Accept: 'application/json', 'Accept-Language': 'en' },
+        method: payload ? 'POST' : 'GET',
+        headers: {
+          'X-Internal-Token': token(), Accept: 'application/json', 'Accept-Language': 'en',
+          ...(payload ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: payload ? JSON.stringify(payload) : undefined,
         redirect: 'manual',
-        signal: AbortSignal.timeout(30_000),
+        // Annotate lädt den Workflow frisch aus n8n – das darf etwas dauern
+        signal: AbortSignal.timeout(payload ? 60_000 : 30_000),
       });
     } catch {
       throw new CoreError('FlowVault core is not reachable', 0);
@@ -87,6 +108,13 @@ export function coreClient(baseUrl: string, token: () => string) {
     workflows: (q: { instance?: number; q?: string; limit?: number; all?: boolean }) => get<CoreWorkflow[]>(`/workflows${qs(q)}`),
     timeline: (workflowId: number) => get<CoreTimeline>(`/workflows/${workflowId}/timeline`),
     activity: (q: { since: number; instance?: number; limit?: number }) => get<CoreEvent[]>(`/activity${qs(q)}`),
+    customers: () => get<Customer[]>('/customers'),
+    changelog: (q: {
+      customer?: string; tag?: string; instance?: number; n8nWorkflowId?: string; since?: string; open?: boolean; limit?: number; instances?: string;
+    }) => get<Changelog>(`/changelog${qs(q)}`),
+    annotate: (b: {
+      instanceId: number; n8nWorkflowId: string; message: string; source: string; versionNumber?: number; allowedInstances: number[] | null;
+    }) => get<CoreAnnotateResult>('/versions/annotate', b),
     health: {
       status: () => get<HealthStatus>('/health/status'),
       alerts: () => get<HealthAlert[]>('/health/alerts'),

@@ -6,6 +6,7 @@ import { DiffView } from '../components/DiffView.tsx';
 import { Button, Card, ErrorBox, PageHeader, PageLoader, inputCls } from '../components/ui.tsx';
 import { cx, describeSummary, formatDate, versionTitle } from '../util.ts';
 import { message, t } from '../i18n.tsx';
+import { messageTitle } from '../../../shared/changelog.ts';
 
 export function Compare() {
   const [params, setParams] = useSearchParams();
@@ -31,7 +32,7 @@ export function Compare() {
     <select className={cx(inputCls, 'font-mono text-[13px]')} value={value ?? ''} onChange={(e) => set(which, e.target.value)}>
       {versions.map((v) => (
         <option key={v.id} value={v.id}>
-          v{v.number} · {formatDate(v.created_at, true)} · {message(v.message) || versionTitle(v)}
+          v{v.number} · {formatDate(v.created_at, true)} · {messageTitle(message(v.message)) || versionTitle(v)}
         </option>
       ))}
     </select>

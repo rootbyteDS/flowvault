@@ -6,22 +6,18 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,16 +29,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
@@ -51,15 +48,16 @@ import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.NotificationsPaused
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SwipeLeft
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +76,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,8 +84,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +103,7 @@ import de.flown8tive.flowvault.notify.model.N8nLinkHelper
 import de.flown8tive.flowvault.notify.model.RollbackChallengeDto
 import de.flown8tive.flowvault.notify.ui.theme.FvColors
 import de.flown8tive.flowvault.notify.ui.theme.parseHexColor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -118,23 +122,37 @@ internal data class UiChatMessage(
     val diagnosis: DiagnosisDto?,
 )
 
+private sealed interface ChatListEntry {
+    val stableKey: String
+
+    data class DayDivider(val label: String) : ChatListEntry {
+        override val stableKey: String = "day:$label"
+    }
+
+    data class MessageItem(val item: UiChatMessage) : ChatListEntry {
+        override val stableKey: String = "msg:${item.dto.seq}"
+    }
+}
+
 /**
- * Einhand-Kanalverlauf:
- * - Oben nur schlanker, passiver Status-Header (keine Buttons am oberen Bildschirmrand!).
- * - Neueste Nachricht liegt immer unten direkt über dem Daumen.
- * - Beidseitiger Daumen-Swipe auf jeder Nachricht für Gelesen/Ungelesen.
- * - Untere Daumen-Steuerleiste mit Filter-Chips, „← Zurück“, „✓✓ Alle gelesen“ und Kanal-Menü (`⋯`).
+ * Kanalverlauf:
+ * - Schlanker Header oben mit Zurück-Pfeil, Status, n8n-Sprung und Kanal-Menü (`⋯`).
+ * - Tages-Trenner + smartes Auto-Scroll (unterbricht Lesen weiter oben nicht).
+ * - Eine einzige schlanke Filter- & Gelesen-Leiste am unteren Rand.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     vm: AppViewModel,
     instanceId: Int?,
     title: String,
+    focusSeq: Long? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val nowMs = rememberRelativeTimeTick()
     val rawMessages: List<MessageEntity> by remember(instanceId) {
         if (instanceId != null) vm.messagesForInstance(instanceId) else vm.openAlerts
     }.collectAsState(initial = emptyList())
@@ -144,10 +162,18 @@ fun ChatScreen(
     val allowRollback by vm.allowRollback.collectAsState()
     val analyzingSeqs by vm.analyzingSeqs.collectAsState()
     val rollbackBusy by vm.rollbackBusy.collectAsState()
+    val pendingIgnores by vm.pendingAlertDismissals.collectAsState()
 
     var filter by remember { mutableStateOf(ChatFilter.ALL) }
+    var ignoreTarget by remember { mutableStateOf<MessageDto?>(null) }
+    var showSwipeHint by remember { mutableStateOf(!vm.prefs.swipeHintSeen) }
     var selectedDetail by remember { mutableStateOf<UiChatMessage?>(null) }
     var channelMenuOpen by remember { mutableStateOf(false) }
+    var highlightedSeq by remember(focusSeq) { mutableStateOf(focusSeq) }
+    var didInitialScroll by remember(instanceId, filter) { mutableStateOf(false) }
+    var didFocusScroll by remember(focusSeq) { mutableStateOf(false) }
+    var lastMessageCount by remember(instanceId, filter) { mutableIntStateOf(0) }
+    var newMessagesBelow by remember(instanceId, filter) { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
 
     DisposableEffect(instanceId) {
@@ -168,43 +194,109 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(rawMessages.size, filter) {
-        if (messages.isNotEmpty() && instanceId != null) {
-            listState.scrollToItem(messages.lastIndex)
+    val entries = remember(messages, nowMs) {
+        buildList {
+            var lastDay: String? = null
+            messages.forEach { msg ->
+                val day = formatDayHeader(msg.dto.updatedAt, nowMs)
+                if (day != lastDay) {
+                    lastDay = day
+                    add(ChatListEntry.DayDivider(day))
+                }
+                add(ChatListEntry.MessageItem(msg))
+            }
+        }
+    }
+
+    // Smartes Auto-Scroll & Direktsprung aus der Suche
+    LaunchedEffect(entries.size, focusSeq) {
+        if (entries.isEmpty() || instanceId == null) return@LaunchedEffect
+
+        if (focusSeq != null && !didFocusScroll) {
+            val targetIdx = entries.indexOfFirst { it is ChatListEntry.MessageItem && it.item.dto.seq == focusSeq }
+            if (targetIdx >= 0) {
+                didFocusScroll = true
+                didInitialScroll = true
+                lastMessageCount = messages.size
+                listState.scrollToItem(targetIdx)
+                delay(2_400)
+                highlightedSeq = null
+                return@LaunchedEffect
+            }
+        }
+
+        if (!didInitialScroll) {
+            didInitialScroll = true
+            lastMessageCount = messages.size
+            listState.scrollToItem(entries.lastIndex)
+        } else if (messages.size > lastMessageCount) {
+            val added = messages.size - lastMessageCount
+            lastMessageCount = messages.size
+            if (!listState.canScrollForward) {
+                listState.animateScrollToItem(entries.lastIndex)
+            } else {
+                newMessagesBelow += added
+            }
+        } else {
+            lastMessageCount = messages.size
+        }
+    }
+
+    LaunchedEffect(listState.canScrollForward) {
+        if (!listState.canScrollForward && newMessagesBelow > 0) {
+            newMessagesBelow = 0
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(FvColors.Bg)) {
-        // ─── Oberer passiver Info-Streifen (nur Lesen, kein Daumen-Strecken nötig) ───
+        // ─── Kompakter Top-Header mit Zurück-Pfeil & Kanal-Optionen ───
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(FvColors.Sidebar)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", tint = FvColors.Text)
+            }
             val dotColor = channel?.color?.let { parseHexColor(it) } ?: FvColors.Accent
             Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
-            Text(
-                title,
-                fontWeight = FontWeight.SemiBold,
-                color = FvColors.Text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                if (unreadCountInChat > 0) "$unreadCountInChat ungelesen" else "${rawMessages.size} Meldungen",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (unreadCountInChat > 0) FvColors.AccentHi else FvColors.Muted,
-            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    fontWeight = FontWeight.SemiBold,
+                    color = FvColors.Text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (unreadCountInChat > 0) "$unreadCountInChat ungelesen" else "${rawMessages.size} Meldungen",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (unreadCountInChat > 0) FvColors.AccentHi else FvColors.Muted,
+                )
+            }
+            if (!channel?.instanceUrl.isNullOrBlank()) {
+                IconButton(onClick = { openExternalUrl(context, channel?.instanceUrl) }) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "n8n-Instanz öffnen", tint = FvColors.AccentHi, modifier = Modifier.size(20.dp))
+                }
+            }
+            if (instanceId != null) {
+                IconButton(onClick = { channelMenuOpen = true }) {
+                    Icon(Icons.Default.MoreHoriz, contentDescription = "Kanal-Aktionen", tint = FvColors.Text)
+                }
+            } else {
+                IconButton(onClick = { vm.refresh() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren", tint = FvColors.Text)
+                }
+            }
         }
         HorizontalDivider(color = FvColors.Line)
 
-        // ─── Nachrichten-Stream (unten verankert für Einhand-Bedienung) ───
+        // ─── Nachrichten-Stream (unten verankert, mit Tages-Trennern) ───
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (messages.isEmpty()) {
+            if (entries.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
                         if (filter == ChatFilter.UNREAD) "Keine ungelesenen Meldungen in diesem Kanal." else "Noch keine Nachrichten in diesem Kanal.",
@@ -216,67 +308,137 @@ fun ChatScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                 ) {
-                    items(messages, key = { it.dto.seq }) { item ->
-                        val msg = item.dto
-                        val rollbackVerId = msg.metadata.rollback?.versionId ?: item.diagnosis?.rollbackVersionId
-                        val rollbackVerNum = msg.metadata.rollback?.number ?: item.diagnosis?.rollbackVersionNumber
-                        SwipeableMessageCard(
-                            msg = msg,
-                            unread = item.unread,
-                            diagnosis = item.diagnosis,
-                            isAnalyzing = analyzingSeqs.contains(msg.seq),
-                            allowRollback = allowRollback,
-                            rollbackBusy = rollbackBusy,
-                            rollbackVersionNumber = rollbackVerNum,
-                            channelInstanceUrl = channel?.instanceUrl,
-                            showInstance = instanceId == null,
-                            onOpenSheet = { selectedDetail = item },
-                            onToggleUnread = { vm.setMessageUnread(msg.seq, msg.instance.id, !item.unread) },
-                            onAnalyze = { vm.analyzeMessage(msg.seq) },
-                            onRollback = {
-                                val wfId = msg.workflow?.id
-                                if (!allowRollback) {
-                                    vm.showBanner("Rollback in FlowVault Web unter „Einstellungen → Mobile App“ freischalten.")
-                                } else if (wfId != null && rollbackVerId != null) {
-                                    vm.requestRollback(wfId, rollbackVerId)
+                    items(entries, key = { it.stableKey }) { entry ->
+                        when (entry) {
+                            is ChatListEntry.DayDivider -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        entry.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = FvColors.Dim,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(FvColors.Panel)
+                                            .border(1.dp, FvColors.Line, RoundedCornerShape(50))
+                                            .padding(horizontal = 12.dp, vertical = 3.dp),
+                                    )
                                 }
-                            },
-                            onOpenWeb = { openInWeb(context, vm.prefs.serverUrl, msg.metadata.webPath) },
-                            onDismissAlert = { msg.alertId?.let { vm.dismissAlert(it) } },
-                            onMuteWorkflow = { msg.workflow?.id?.let { vm.muteWorkflow(it, 3_600_000L) } },
-                        )
+                            }
+                            is ChatListEntry.MessageItem -> {
+                                val item = entry.item
+                                val msg = item.dto
+                                val rollbackVerId = msg.metadata.rollback?.versionId ?: item.diagnosis?.rollbackVersionId
+                                val rollbackVerNum = msg.metadata.rollback?.number ?: item.diagnosis?.rollbackVersionNumber
+                                Box(modifier = Modifier.animateItem()) {
+                                    SwipeableMessageCard(
+                                        msg = msg,
+                                        unread = item.unread,
+                                        diagnosis = item.diagnosis,
+                                        isAnalyzing = analyzingSeqs.contains(msg.seq),
+                                        allowRollback = allowRollback,
+                                        rollbackBusy = rollbackBusy,
+                                        rollbackVersionNumber = rollbackVerNum,
+                                        channelInstanceUrl = channel?.instanceUrl,
+                                        showInstance = instanceId == null,
+                                        nowMs = nowMs,
+                                        highlighted = highlightedSeq == msg.seq,
+                                        onOpenSheet = { selectedDetail = item },
+                                        onToggleUnread = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            vm.setMessageUnread(msg.seq, msg.instance.id, !item.unread)
+                                        },
+                                        onAnalyze = { vm.analyzeMessage(msg.seq) },
+                                        onRollback = {
+                                            val wfId = msg.workflow?.id
+                                            if (!allowRollback) {
+                                                vm.showBanner("Rollback in FlowVault Web unter „Einstellungen → Mobile App“ freischalten.")
+                                            } else if (wfId != null && rollbackVerId != null) {
+                                                vm.requestRollback(wfId, rollbackVerId)
+                                            }
+                                        },
+                                        ignorePending = msg.alertId != null && msg.alertId in pendingIgnores,
+                                        onOpenIgnore = { ignoreTarget = msg },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                if (listState.canScrollForward && messages.isNotEmpty()) {
+                if ((listState.canScrollForward || newMessagesBelow > 0) && entries.isNotEmpty()) {
                     ExtendedFloatingActionButton(
-                        onClick = { scope.launch { listState.animateScrollToItem(messages.lastIndex) } },
+                        onClick = {
+                            newMessagesBelow = 0
+                            scope.launch { listState.animateScrollToItem(entries.lastIndex) }
+                        },
                         containerColor = FvColors.AccentStrong,
-                        contentColor = FvColors.Text,
+                        contentColor = Color.White,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(14.dp),
                         icon = { Icon(Icons.Default.KeyboardArrowDown, contentDescription = null) },
-                        text = { Text("Neueste") },
+                        text = {
+                            Text(
+                                if (newMessagesBelow > 0) {
+                                    "$newMessagesBelow neue Meldung${if (newMessagesBelow == 1) "" else "en"}"
+                                } else {
+                                    "Neueste"
+                                },
+                            )
+                        },
                     )
                 }
             }
         }
 
-        // ─── Untere Einhand-Steuerleiste (Filter + Zurück + Gelesen + Kanal-Optionen) ───
-        HorizontalDivider(color = FvColors.Line2)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(FvColors.Sidebar)
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (instanceId != null) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (showSwipeHint && messages.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FvColors.Panel2)
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.SwipeLeft, contentDescription = null, tint = FvColors.AccentHi, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Tipp: Karte seitlich wischen = gelesen / ungelesen",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FvColors.Muted,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    vm.prefs.swipeHintSeen = true
+                    showSwipeHint = false
+                }) {
+                    Text("OK", color = FvColors.AccentHi)
+                }
+            }
+        }
+
+        // ─── Eine einzige schlanke untere Filter- & Aktionsleiste ───
+        if (instanceId != null) {
+            HorizontalDivider(color = FvColors.Line2)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FvColors.Sidebar)
+                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     items(ChatFilter.entries) { item ->
                         val label = if (item == ChatFilter.UNREAD && unreadCountInChat > 0) {
                             "Ungelesen ($unreadCountInChat)"
@@ -289,64 +451,28 @@ fun ChatScreen(
                             label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = FvColors.AccentStrong,
-                                selectedLabelColor = FvColors.Text,
+                                selectedLabelColor = Color.White,
                             ),
                         )
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onBack,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Zurück")
-                }
-
-                if (instanceId != null) {
-                    if (unreadCountInChat > 0) {
-                        Button(
-                            onClick = { vm.markChannelRead(instanceId) },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Alle gelesen ($unreadCountInChat)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { vm.markChannelUnread(instanceId) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Icon(Icons.Default.MarkChatUnread, contentDescription = null, tint = FvColors.AccentHi, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Als ungelesen", color = FvColors.AccentHi, maxLines = 1)
-                        }
+                if (unreadCountInChat > 0) {
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            vm.markChannelRead(instanceId)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong, contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gelesen", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
-
-                    if (!channel?.instanceUrl.isNullOrBlank()) {
-                        IconButton(onClick = { openExternalUrl(context, channel?.instanceUrl) }) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "n8n-Instanz öffnen", tint = FvColors.AccentHi)
-                        }
-                    }
-
-                    IconButton(onClick = { channelMenuOpen = true }) {
-                        Icon(Icons.Default.MoreHoriz, contentDescription = "Kanal-Aktionen", tint = FvColors.Text)
-                    }
-                } else {
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { vm.refresh() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren", tint = FvColors.Text)
+                } else if (rawMessages.isNotEmpty()) {
+                    IconButton(onClick = { vm.markChannelUnread(instanceId) }) {
+                        Icon(Icons.Default.MarkChatUnread, contentDescription = "Als ungelesen markieren", tint = FvColors.AccentHi)
                     }
                 }
             }
@@ -359,7 +485,13 @@ fun ChatScreen(
             onDismissRequest = { channelMenuOpen = false },
             containerColor = FvColors.Panel,
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = FvColors.Text)
                 if (!channel?.instanceUrl.isNullOrBlank()) {
                     TextButton(
@@ -396,7 +528,7 @@ fun ChatScreen(
                         Text("Dauerhaft stummschalten", color = FvColors.Del)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -416,8 +548,32 @@ fun ChatScreen(
                 selectedDetail = null
                 vm.requestRollback(wfId, verId)
             },
+            ignorePending = liveItem.dto.alertId != null && liveItem.dto.alertId in pendingIgnores,
+            onOpenIgnore = {
+                selectedDetail = null
+                ignoreTarget = liveItem.dto
+            },
+            onCopied = { vm.showBanner("Fehlermeldung in Zwischenablage kopiert") },
         )
     }
+
+    ignoreTarget?.let { target ->
+        MessageIgnoreSheet(vm = vm, msg = target, onDismiss = { ignoreTarget = null })
+    }
+}
+
+/** Verbindet die Ignorieren-/Stummschalten-Auswahl mit dem ViewModel (Chat und Fokus teilen sich das). */
+@Composable
+internal fun MessageIgnoreSheet(vm: AppViewModel, msg: MessageDto, onDismiss: () -> Unit) {
+    IgnoreOptionsSheet(
+        msg = msg,
+        canIgnoreAlert = msg.isIgnorableAlert(),
+        onDismiss = onDismiss,
+        onIgnoreAlert = { msg.alertId?.let { vm.ignoreAlert(it) } },
+        onMuteWorkflow = { durationMs ->
+            msg.workflow?.let { vm.muteWorkflowWithUndo(it.id, it.name, durationMs) }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -435,6 +591,7 @@ internal fun RollbackBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -442,19 +599,33 @@ internal fun RollbackBottomSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.Fingerprint, contentDescription = null, tint = FvColors.AccentHi, modifier = Modifier.size(26.dp))
                 Text(
-                    "Version v${challenge.targetVersionNumber} zurückspielen?",
+                    "Auf Version v${challenge.targetVersionNumber} zurückspielen?",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = FvColors.Text,
                 )
             }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(FvColors.Panel2)
+                    .border(1.dp, FvColors.Line2, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "v${challenge.currentVersionNumber} → v${challenge.targetVersionNumber}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = FvColors.AccentHi,
+                )
+                Text(challenge.workflowName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = FvColors.Text)
+                Text("Instanz: ${challenge.instanceName}", style = MaterialTheme.typography.bodySmall, color = FvColors.Muted)
+            }
             Text(
-                "Warum: Stellt den letzten stabilen Stand für „${challenge.workflowName}“ (${challenge.instanceName}) wieder her (v${challenge.currentVersionNumber} → v${challenge.targetVersionNumber}).",
-                style = MaterialTheme.typography.bodyMedium,
-                color = FvColors.Text,
-            )
-            Text(
-                "Wie: Deine Biometrie schaltet den Hardware-Schlüssel im Android Keystore frei und signiert diese 60-Sekunden-Einmalfreigabe.",
+                "Deine Biometrie entsperrt den Hardware-Schlüssel im Android Keystore und signiert diese 60-Sekunden-Einmalfreigabe.",
                 style = MaterialTheme.typography.bodySmall,
                 color = FvColors.Muted,
             )
@@ -462,10 +633,10 @@ internal fun RollbackBottomSheet(
                 enabled = !busy,
                 onClick = onConfirm,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong),
+                colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong, contentColor = Color.White),
             ) {
                 if (busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = FvColors.Text)
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                 } else {
                     Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -496,6 +667,10 @@ internal fun MessageDetailBottomSheet(
     onToggleUnread: () -> Unit,
     onAnalyze: () -> Unit,
     onRequestRollback: (Int, Int) -> Unit,
+    ignorePending: Boolean,
+    onOpenIgnore: () -> Unit,
+    onCopied: () -> Unit = {},
+    onShowInChannel: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val msg = item.dto
@@ -512,6 +687,7 @@ internal fun MessageDetailBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -522,9 +698,22 @@ internal fun MessageDetailBottomSheet(
                 style = MaterialTheme.typography.labelSmall,
                 color = FvColors.Dim,
             )
+
+            if (onShowInChannel != null) {
+                Button(
+                    onClick = onShowInChannel,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = FvColors.AccentStrong, contentColor = Color.White),
+                ) {
+                    Text("Im Kanal „${msg.instance.name}“ anzeigen", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
+
             liveDiag?.let { DiagnosisBox(it) }
 
-            Text("Technische Rohdaten (WHAT)", style = MaterialTheme.typography.labelMedium, color = FvColors.Muted)
+            Text("Fehlermeldung & Details", style = MaterialTheme.typography.labelMedium, color = FvColors.Muted)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -577,10 +766,24 @@ internal fun MessageDetailBottomSheet(
                         leadingIcon = { Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     )
                 }
+                if (msg.isIgnorableAlert() && !ignorePending) {
+                    AssistChip(
+                        onClick = onOpenIgnore,
+                        label = { Text("Alarm ignorieren…") },
+                        leadingIcon = { Icon(Icons.Default.NotificationsPaused, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    )
+                } else if (msg.workflow != null && !msg.isAlertKind()) {
+                    AssistChip(
+                        onClick = onOpenIgnore,
+                        label = { Text("Stummschalten…") },
+                        leadingIcon = { Icon(Icons.Default.NotificationsPaused, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    )
+                }
                 AssistChip(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("FlowVault", msg.metadata.errorMessage ?: msg.body))
+                        onCopied()
                     },
                     label = { Text("Kopieren") },
                     leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -631,13 +834,14 @@ internal fun SwipeableMessageCard(
     rollbackVersionNumber: Int?,
     channelInstanceUrl: String?,
     showInstance: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+    highlighted: Boolean = false,
     onOpenSheet: () -> Unit,
     onToggleUnread: () -> Unit,
     onAnalyze: () -> Unit,
     onRollback: () -> Unit,
-    onOpenWeb: () -> Unit,
-    onDismissAlert: () -> Unit,
-    onMuteWorkflow: () -> Unit,
+    ignorePending: Boolean,
+    onOpenIgnore: () -> Unit,
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -687,13 +891,14 @@ internal fun SwipeableMessageCard(
                 rollbackVersionNumber = rollbackVersionNumber,
                 channelInstanceUrl = channelInstanceUrl,
                 showInstance = showInstance,
+                nowMs = nowMs,
+                highlighted = highlighted,
                 onOpenSheet = onOpenSheet,
                 onToggleUnread = onToggleUnread,
                 onAnalyze = onAnalyze,
                 onRollback = onRollback,
-                onOpenWeb = onOpenWeb,
-                onDismissAlert = onDismissAlert,
-                onMuteWorkflow = onMuteWorkflow,
+                ignorePending = ignorePending,
+                onOpenIgnore = onOpenIgnore,
             )
         },
     )
@@ -711,18 +916,18 @@ internal fun GoldenCircleMessengerCard(
     rollbackVersionNumber: Int?,
     channelInstanceUrl: String?,
     showInstance: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+    highlighted: Boolean = false,
     onOpenSheet: () -> Unit,
     onToggleUnread: () -> Unit,
     onAnalyze: () -> Unit,
     onRollback: () -> Unit,
-    onOpenWeb: () -> Unit,
-    onDismissAlert: () -> Unit,
-    onMuteWorkflow: () -> Unit,
+    ignorePending: Boolean,
+    onOpenIgnore: () -> Unit,
 ) {
     val context = LocalContext.current
     val framing = remember(msg) { GoldenCircleCopy.frame(msg) }
     val n8nLinks = remember(msg, channelInstanceUrl) { N8nLinkHelper.resolve(msg, channelInstanceUrl) }
-    var showRawWhat by remember { mutableStateOf(false) }
 
     val stripeColor: Color = when {
         MessageCategoryHelper.isRecovery(msg.kind) -> FvColors.Add
@@ -732,217 +937,210 @@ internal fun GoldenCircleMessengerCard(
         else -> FvColors.Info
     }
 
-    Row(
+    val borderWidth = if (highlighted) 2.dp else 1.dp
+    val borderColor = when {
+        highlighted -> FvColors.AccentHi
+        unread -> FvColors.Accent.copy(alpha = 0.55f)
+        else -> FvColors.Line
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(14.dp))
             .background(if (unread) FvColors.Panel2 else FvColors.Panel)
-            .border(
-                width = 1.dp,
-                color = if (unread) FvColors.Accent.copy(alpha = 0.55f) else FvColors.Line,
-                shape = RoundedCornerShape(14.dp),
-            )
-            .combinedClickable(onClick = onOpenSheet, onLongClick = onToggleUnread),
+            .drawBehind {
+                drawRect(
+                    color = stripeColor,
+                    size = Size(width = 4.dp.toPx(), height = size.height),
+                )
+            }
+            .border(width = borderWidth, color = borderColor, shape = RoundedCornerShape(14.dp))
+            .combinedClickable(onClick = onOpenSheet, onLongClick = onToggleUnread)
+            .padding(start = 16.dp, end = 13.dp, top = 12.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(modifier = Modifier.width(4.dp).fillMaxHeight().background(stripeColor))
-        Column(
-            modifier = Modifier.weight(1f).padding(13.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        // ─── Entzerrte Kopfzeile: links Badge (+ ×N), rechts Zeitstempel + runder Gelesen-Button ───
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // ─── 1. WHY: Bedeutung & Auswirkung ───
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (unread) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(FvColors.Accent))
-                }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(stripeColor.copy(alpha = 0.18f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    framing.whyBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = stripeColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (msg.groupCount > 1) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(stripeColor.copy(alpha = 0.18f))
+                        .background(FvColors.Del.copy(alpha = 0.25f))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text(framing.whyBadge, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = stripeColor)
-                }
-                if (showInstance) {
-                    Text(msg.instance.name, style = MaterialTheme.typography.labelSmall, color = FvColors.AccentHi)
-                }
-                if (msg.groupCount > 1) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(FvColors.Del.copy(alpha = 0.25f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text("×${msg.groupCount}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = FvColors.Text)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                Text(formatRelativeTime(msg.updatedAt), style = MaterialTheme.typography.labelSmall, color = if (unread) FvColors.AccentHi else FvColors.Dim)
-            }
-
-            Text(
-                framing.whyHeadline,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
-                color = FvColors.Text,
-            )
-            Text(
-                framing.whyImpact,
-                style = MaterialTheme.typography.bodySmall,
-                color = FvColors.Muted,
-            )
-
-            msg.metadata.aiSummary?.details?.takeIf { it.isNotEmpty() }?.let { bullets ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    bullets.take(3).forEach { bullet ->
-                        Text("• $bullet", style = MaterialTheme.typography.bodySmall, color = FvColors.Muted)
-                    }
+                    Text("×${msg.groupCount}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = FvColors.Text)
                 }
             }
+            Spacer(Modifier.weight(1f))
+            Text(
+                formatRelativeTime(msg.updatedAt, nowMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (unread) FvColors.AccentHi else FvColors.Dim,
+                fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+            )
+            ReadToggleButton(unread = unread, onToggle = onToggleUnread)
+        }
 
-            // ─── 2. HOW: Empfehlung, E2E-Diagnose & daumenfreundliche Aktions-Buttons ───
-            if (diagnosis != null) {
-                DiagnosisBox(diagnosis)
-            } else if (framing.howRecommendation != null && msg.resolvedBySeq == null) {
+        if (showInstance) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(parseHexColor(msg.instance.color)))
                 Text(
-                    "Nächster Schritt: ${framing.howRecommendation}",
+                    msg.instance.name,
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = FvColors.AccentHi,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (MessageCategoryHelper.isFail(msg.kind) && msg.workflow != null) {
-                    TextButton(
-                        onClick = onAnalyze,
-                        enabled = !isAnalyzing,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        if (isAnalyzing) {
-                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = FvColors.AccentHi)
-                            Spacer(Modifier.width(5.dp))
-                            Text("Analysiere…", style = MaterialTheme.typography.labelSmall, color = FvColors.AccentHi)
-                        } else {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp), tint = FvColors.AccentHi)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (diagnosis == null) "Ursache analysieren" else "Neu analysieren", style = MaterialTheme.typography.labelSmall, color = FvColors.AccentHi)
-                        }
-                    }
+        Text(
+            framing.whyHeadline,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
+            color = FvColors.Text,
+        )
+        Text(
+            framing.whyImpact,
+            style = MaterialTheme.typography.bodySmall,
+            color = FvColors.Muted,
+        )
+
+        msg.metadata.aiSummary?.details?.takeIf { it.isNotEmpty() }?.let { bullets ->
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                bullets.take(3).forEach { bullet ->
+                    Text("• $bullet", style = MaterialTheme.typography.bodySmall, color = FvColors.Muted)
                 }
-                if (msg.workflow != null && rollbackVersionNumber != null && msg.resolvedBySeq == null) {
-                    TextButton(
+            }
+        }
+
+        if (diagnosis != null) {
+            DiagnosisBox(diagnosis)
+        } else if (framing.howRecommendation != null && msg.resolvedBySeq == null) {
+            Text(
+                "Nächster Schritt: ${framing.howRecommendation}",
+                style = MaterialTheme.typography.labelSmall,
+                color = FvColors.AccentHi,
+            )
+        }
+
+        val canRollback = msg.workflow != null && rollbackVersionNumber != null && msg.resolvedBySeq == null
+        val canAnalyze = MessageCategoryHelper.isFail(msg.kind) && msg.workflow != null
+        val canIgnoreAlert = msg.isIgnorableAlert()
+        val canMute = !canIgnoreAlert && canAnalyze && msg.resolvedBySeq == null
+        val primary = when {
+            canRollback && allowRollback -> "rollback"
+            canAnalyze && diagnosis == null -> "analyze"
+            else -> null
+        }
+
+        if (canRollback || canAnalyze || (n8nLinks.primaryUrl != null && n8nLinks.primaryLabel != null) || (canIgnoreAlert && !ignorePending) || canMute) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (canRollback) {
+                    CardActionButton(
+                        label = "Auf v$rollbackVersionNumber zurück",
+                        icon = if (allowRollback) Icons.Default.Fingerprint else Icons.Default.Lock,
                         onClick = onRollback,
+                        emphasis = if (primary == "rollback") ActionEmphasis.Primary else ActionEmphasis.Secondary,
+                        color = if (allowRollback) FvColors.Add else FvColors.Dim,
                         enabled = !rollbackBusy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Icon(
-                            if (allowRollback) Icons.Default.Fingerprint else Icons.Default.Lock,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (allowRollback) FvColors.Add else FvColors.Dim,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "Auf v$rollbackVersionNumber zurückspielen",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (allowRollback) FvColors.Add else FvColors.Dim,
-                        )
-                    }
+                    )
+                }
+                if (canAnalyze) {
+                    CardActionButton(
+                        label = when {
+                            isAnalyzing -> "Analysiere…"
+                            diagnosis == null -> "Ursache analysieren"
+                            else -> "Neu analysieren"
+                        },
+                        icon = Icons.Default.AutoFixHigh,
+                        onClick = onAnalyze,
+                        emphasis = if (primary == "analyze") ActionEmphasis.Primary else ActionEmphasis.Secondary,
+                        enabled = !isAnalyzing,
+                        loading = isAnalyzing,
+                    )
                 }
                 if (n8nLinks.primaryUrl != null && n8nLinks.primaryLabel != null) {
-                    TextButton(
+                    CardActionButton(
+                        label = n8nLinks.primaryLabel,
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
                         onClick = { openExternalUrl(context, n8nLinks.primaryUrl) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = FvColors.Info,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            n8nLinks.primaryLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FvColors.Info,
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onToggleUnread,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        if (unread) Icons.Default.MarkEmailRead else Icons.Default.MarkEmailUnread,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = if (unread) FvColors.AccentHi else FvColors.Dim,
+                        color = FvColors.Info,
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (unread) "Als gelesen" else "Ungelesen",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (unread) FvColors.AccentHi else FvColors.Dim,
+                }
+                if (canIgnoreAlert && !ignorePending) {
+                    CardActionButton(
+                        label = "Ignorieren…",
+                        icon = Icons.Default.NotificationsPaused,
+                        onClick = onOpenIgnore,
+                        color = FvColors.Muted,
+                    )
+                } else if (canMute) {
+                    CardActionButton(
+                        label = "Stummschalten…",
+                        icon = Icons.Default.NotificationsPaused,
+                        onClick = onOpenIgnore,
+                        color = FvColors.Muted,
                     )
                 }
             }
+        }
 
-            // ─── 3. WHAT: Technische Rohdaten auf Wunsch einblenden ───
-            HorizontalDivider(color = FvColors.Line)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showRawWhat = !showRawWhat }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                val metaLabel = buildString {
-                    msg.workflow?.let { append(it.name) }
-                    msg.version?.let { append(" · v${it.number}") }
-                    if (isEmpty()) append("Technische Details")
-                }
-                Text(metaLabel, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = FvColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (showRawWhat) "Weniger" else "Details", style = MaterialTheme.typography.labelSmall, color = FvColors.Dim)
-                    Icon(if (showRawWhat) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = FvColors.Dim, modifier = Modifier.size(16.dp))
-                }
+        if (canIgnoreAlert && ignorePending) {
+            Text(
+                "Alarm wird ignoriert – über „Rückgängig“ unten zurücknehmen.",
+                style = MaterialTheme.typography.labelSmall,
+                color = FvColors.Muted,
+            )
+        }
+
+        // ─── Klarer Einstieg ins Detail-Sheet (ohne doppeltes Inline-Accordion) ───
+        HorizontalDivider(color = FvColors.Line)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val metaLabel = buildString {
+                msg.workflow?.let { append(it.name) }
+                msg.version?.let { append(" · v${it.number}") }
+                if (isEmpty()) append("Details & Protokoll")
             }
-
-            AnimatedVisibility(visible = showRawWhat) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(FvColors.Panel3)
-                            .padding(10.dp),
-                    ) {
-                        Text(
-                            msg.metadata.errorMessage ?: msg.body,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = FvColors.Muted,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (!msg.metadata.webPath.isNullOrBlank()) {
-                            TextButton(onClick = onOpenWeb, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text("Im Web öffnen", style = MaterialTheme.typography.labelSmall, color = FvColors.AccentHi)
-                            }
-                        }
-                        if ((msg.kind == "alert_opened" || msg.kind == "alert_escalated") && msg.alertId != null && msg.resolvedBySeq == null) {
-                            TextButton(onClick = onDismissAlert, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text("Warnung ausblenden", style = MaterialTheme.typography.labelSmall, color = FvColors.Muted)
-                            }
-                        }
-                        if (msg.workflow != null) {
-                            TextButton(onClick = onMuteWorkflow, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text("1h stumm", style = MaterialTheme.typography.labelSmall, color = FvColors.Dim)
-                            }
-                        }
-                    }
-                }
+            Text(
+                metaLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = FvColors.Dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Details", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = FvColors.Muted)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = FvColors.Muted, modifier = Modifier.size(16.dp))
             }
         }
     }

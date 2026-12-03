@@ -125,6 +125,21 @@ addColumn('versions', 'ai_error', 'TEXT');
 addColumn('versions', 'ai_model', 'TEXT');
 // Archivierte Workflows nur auf Wunsch sichern (Standard: aus)
 addColumn('instances', 'include_archived', 'INTEGER NOT NULL DEFAULT 0');
+// Wer die Versionsnachricht (das Warum) geschrieben hat: 'manual' oder 'agent:<Tokenname>', und wann
+addColumn('versions', 'message_source', 'TEXT');
+addColumn('versions', 'message_at', 'INTEGER');
+
+// Kunden: Workflows einer Instanz werden über einen n8n-Tag einem Kunden zugeordnet
+db.exec(`
+  CREATE TABLE IF NOT EXISTS customers (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    slug       TEXT NOT NULL UNIQUE,
+    tag        TEXT NOT NULL,
+    instances  TEXT,                  -- JSON-Liste von Instanz-IDs, NULL = alle
+    created_at INTEGER NOT NULL
+  );
+`);
 
 export function getSetting(key: string): string | undefined {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
